@@ -238,11 +238,14 @@ export class BlockfrostProvider implements CardanoProvider {
     const retire = retires?.find(
       (r) => r.pool_id === poolBech32 && r.cert_index === latest.cert_index,
     );
-    if (!retire || !epoch) {
+    if (!retire) {
       throw new ProviderError(
         this.name,
         `No retirement certificate for ${poolBech32} in ${latest.tx_hash}`,
       );
+    }
+    if (typeof epoch?.epoch !== 'number') {
+      throw new ProviderError(this.name, 'GET /epochs/latest gave no current epoch');
     }
     return {
       pool_id: poolBech32,

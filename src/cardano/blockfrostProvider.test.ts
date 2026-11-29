@@ -240,9 +240,17 @@ describe('BlockfrostProvider fetchPoolStatus', () => {
 
   it('throws when the retirement certificate cannot be found', async () => {
     answer(retirement(672, 1));
-    await expect(new BlockfrostProvider(config()).fetchPoolStatus(poolId)).rejects.toThrow(
-      ProviderError,
-    );
+    const status = new BlockfrostProvider(config()).fetchPoolStatus(poolId);
+    await expect(status).rejects.toThrow(ProviderError);
+    await expect(status).rejects.toThrow(/No retirement certificate/);
+  });
+
+  it('throws when the current epoch cannot be read', async () => {
+    const { '/epochs/latest': _epoch, ...routes } = retirement(672);
+    answer(routes);
+    const status = new BlockfrostProvider(config()).fetchPoolStatus(poolId);
+    await expect(status).rejects.toThrow(ProviderError);
+    await expect(status).rejects.toThrow('GET /epochs/latest gave no current epoch');
   });
 
   it('throws rather than reporting the pool unregistered when the provider errors', async () => {
