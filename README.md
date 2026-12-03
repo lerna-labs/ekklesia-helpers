@@ -8,8 +8,10 @@ proposals and voting modules into a single, typed TypeScript library.
 ## Installation
 
 ```bash
-npm install @lerna-labs/ekklesia-helpers
+npm install @lerna-labs/ekklesia-helpers mongoose
 ```
+
+`mongoose` is a peer dependency, supported range `^9.11.4`. The database helpers in the server export (`connectToDatabase`, `disconnectFromDatabase`, `checkDatabaseConnection`, `isDatabaseConnected` and `checkDatabaseConnectionMW`) drive the global mongoose instance, so install it yourself and let it resolve to the single copy your own models use. npm fails the install with `ERESOLVE` if your own mongoose range does not overlap that range.
 
 ## Usage
 
