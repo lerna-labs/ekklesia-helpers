@@ -102,7 +102,7 @@ describe('evaluateNativeScript', () => {
   });
 
   describe('time locks', () => {
-    it('counts every before and after as satisfied by default', () => {
+    it('counts every before and after as satisfied in cip88 mode', () => {
       expect(evaluateNativeScript(before(0), [], { mode: 'cip88' })).toBe(true);
       expect(evaluateNativeScript(after(2n ** 64n - 1n), [], { mode: 'cip88' })).toBe(true);
       expect(evaluateNativeScript(all(sig(k1), before(5)), [], { mode: 'cip88' })).toBe(false);

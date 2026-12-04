@@ -500,10 +500,11 @@ function snapshotSignature(sig: SignatureObject): SignatureObject {
  * Collects the key hashes of the signatures that verify and belong to the
  * script, without duplicates, and evaluates the script against them with
  * {@link evaluateNativeScript}, so nested `all`, `any` and `atLeast` clauses
- * are honoured. `options` is required and names the time-lock rule: mode
- * `cip88` counts every `before` and `after` as satisfied, the rule for CIP-88
- * and CIP-151 registrations, and mode `strict` evaluates them against a slot, or a
- * validity interval, as the ledger would. A script that is satisfied
+ * are honoured. `options` is required and names the time-lock rule. Mode
+ * `cip88` counts every `before` and `after` as satisfied, as the Cardano Token
+ * Registry's `evaluatePolicy` does, and applies that rule to CIP-88 and CIP-151
+ * registrations, which define no time-lock rule of their own. Mode `strict`
+ * evaluates them against a slot, or a validity interval, as the ledger would. A script that is satisfied
  * with no signature has no owner, so it returns a {@link SignatureError}.
  *
  * Missing, null or invalid `options` throw a {@link NativeScriptError}, and the

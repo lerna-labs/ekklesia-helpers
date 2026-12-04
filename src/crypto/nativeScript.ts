@@ -30,9 +30,8 @@ export type NativeScript =
  * Names the rule that decides `before` and `after` time locks.
  *
  * - `cip88`: every time lock counts as satisfied, as in the Cardano Token
- *   Registry's `evaluatePolicy`. This is the rule for CIP-88 and CIP-151
- *   registrations, which ask who may sign for a policy, not whether a
- *   transaction is valid now.
+ *   Registry's `evaluatePolicy`. This mode applies that rule to CIP-88 and
+ *   CIP-151 registrations, which define no time-lock rule of their own.
  * - `strict` with `slot`: time locks are evaluated as the ledger does for a
  *   transaction whose validity interval is exactly [slot, slot + 1).
  * - `strict` with `interval`: time locks are evaluated against the given
@@ -350,7 +349,8 @@ function evaluate(nodes: Node[], signers: Set<string>, rule: ReadOptions): boole
  * `required` of zero or less always holds, and one above the child count never
  * does. The required `options` choose the time-lock rule. Mode `cip88` counts
  * every `before` and `after` as satisfied, as the Cardano Token Registry's
- * `evaluatePolicy` does, and is the rule for CIP-88 and CIP-151 registrations.
+ * `evaluatePolicy` does, and applies that rule to CIP-88 and CIP-151
+ * registrations, which define no time-lock rule of their own.
  * Mode `strict` follows the ledger's `evalTimelock` for a validity interval: `after X`
  * holds when the interval's start is present and `X <= invalidBefore`, and `before X`
  * holds when its end is present and `invalidHereafter <= X`. Give the interval as
