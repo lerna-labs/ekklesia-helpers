@@ -1270,18 +1270,24 @@ describe('native scripts with nested clauses and a bare sig root', () => {
     expect(given).toEqual(copy);
   });
 
-  it('ignores a signature whose key is only reachable through an accessor', async () => {
+  it('accepts a signature whose fields are getters and reads each field once', async () => {
     const script = body({ type: 'all', scripts: [sigScript(0)] });
     const { signature, publicKey } = sigOf(keys[0]);
-    const accessor = {
-      signature,
+    const reads = { signature: 0, publicKey: 0 };
+    class GetterSignature {
+      get signature(): string {
+        reads.signature += 1;
+        return signature;
+      }
       get publicKey(): string {
+        reads.publicKey += 1;
         return publicKey;
-      },
-    };
-    expect(await validateScriptSignatures(generic_payload, address, [accessor], script)).toBe(
-      false,
-    );
+      }
+    }
+    expect(
+      await validateScriptSignatures(generic_payload, address, [new GetterSignature()], script),
+    ).toBe(true);
+    expect(reads).toEqual({ signature: 1, publicKey: 1 });
   });
 
   it('gives the same verdict for a script nested 100,000 levels deep', async () => {

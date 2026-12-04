@@ -478,15 +478,18 @@ export function getScriptCriteria(
 }
 
 /**
- * Copies a signature's own data properties into a plain object, reading each once. The caller's
- * object is never changed, and an accessor is ignored, so what is verified is what is counted.
+ * Copies a signature's fields into a plain object, reading each once with ordinary property
+ * access, so getters such as a Mongoose subdocument's are read as usual. The caller's object is
+ * never changed, and every later step reads the copy, so the key that is verified is the key that
+ * is counted.
  */
 function snapshotSignature(sig: SignatureObject): SignatureObject {
   if (typeof sig !== 'object' || sig === null) return sig;
+  const source = sig as unknown as Record<string, unknown>;
   const copy: Record<string, unknown> = {};
   for (const key of ['signature', 'publicKey', 'key', 'COSE_Sign1_hex', 'COSE_Key_hex']) {
-    const descriptor = Object.getOwnPropertyDescriptor(sig, key);
-    if (descriptor && 'value' in descriptor) copy[key] = descriptor.value;
+    const value = source[key];
+    if (value !== undefined) copy[key] = value;
   }
   return copy as SignatureObject;
 }
@@ -508,9 +511,9 @@ function snapshotSignature(sig: SignatureObject): SignatureObject {
  * so a caller written against the old four-argument form fails closed. It does
  * not return a {@link SignatureError}, which is truthy and could be read as a
  * result. The options and the script are each read once, and the no-owner guard
- * and the verdict use the same parsed script and the same options. Each signature
- * is copied once from its own data properties, verified once, and counted by the
- * key hash that was verified; the caller's objects are not changed. Script input
+ * and the verdict use the same parsed script and the same options. Each signature's
+ * fields are read once into a copy, which is verified once and counted by the key
+ * hash that was verified; the caller's objects are not changed. Script input
  * must be finite: a cycle means the same object reached again, and an accessor or
  * Proxy that returns a fresh object on every read can build an endless tree that
  * this check cannot see.
