@@ -78,12 +78,17 @@ await fetchIdentity('pool1qqqqqdk4zh...');
 
 ### Crypto (`@lerna-labs/ekklesia-helpers/crypto`)
 
-| Export                     | Description                                                          |
-| -------------------------- | -------------------------------------------------------------------- |
-| `verifySignature`          | Verifies Ed25519 and COSE Sign1 signatures against a Cardano address |
-| `isPartyToScript`          | Checks if an address is a signatory of a native script               |
-| `getScriptCriteria`        | Extracts required signature criteria from a native script            |
-| `validateScriptSignatures` | Validates multiple signatures against a native script's requirements |
+| Export                          | Description                                                                       |
+| ------------------------------- | --------------------------------------------------------------------------------- |
+| `verifySignature`               | Verifies Ed25519 and COSE Sign1 signatures against a Cardano address              |
+| `isPartyToScript`               | Checks if an address is a signatory of a native script                            |
+| `getScriptCriteria`             | Deprecated: flattens a native script; use `evaluateNativeScript`                  |
+| `evaluateNativeScript`          | Evaluates a native script (`cip88` or `strict` time locks)                        |
+| `nativeScriptRequiresSignature` | Tells whether a native script needs at least one signature                        |
+| `nativeScriptKeyHashes`         | Lists the key hashes in a native script                                           |
+| `decodeNativeScript`            | Decodes a CBOR native script into the portable JSON shape                         |
+| `nativeScriptHash`              | Computes a native script's policy ID from its CBOR                                |
+| `validateScriptSignatures`      | Validates signatures against a native script; requires a `cip88` or `strict` mode |
 
 #### Pool sign-in
 

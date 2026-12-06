@@ -21,6 +21,15 @@ export {
   type SignatureObject,
   type SignatureError,
   type ScriptCriteria,
+  evaluateNativeScript,
+  nativeScriptRequiresSignature,
+  nativeScriptKeyHashes,
+  decodeNativeScript,
+  nativeScriptHash,
+  NativeScriptError,
+  type NativeScript,
+  type NativeScriptInteger,
+  type NativeScriptOptions,
 } from './crypto/index.js';
 
 // Auth
