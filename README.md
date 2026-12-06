@@ -8,8 +8,10 @@ proposals and voting modules into a single, typed TypeScript library.
 ## Installation
 
 ```bash
-npm install @lerna-labs/ekklesia-helpers
+npm install @lerna-labs/ekklesia-helpers mongoose
 ```
+
+`mongoose` is a peer dependency, supported range `^9.11.4`. The database helpers in the server export (`connectToDatabase`, `disconnectFromDatabase`, `checkDatabaseConnection`, `isDatabaseConnected` and `checkDatabaseConnectionMW`) drive the global mongoose instance, so install it yourself and let it resolve to the single copy your own models use. npm fails the install with `ERESOLVE` if your own mongoose range does not overlap that range.
 
 ## Usage
 
@@ -83,6 +85,25 @@ await fetchIdentity('pool1qqqqqdk4zh...');
 | `getScriptCriteria`        | Extracts required signature criteria from a native script            |
 | `validateScriptSignatures` | Validates multiple signatures against a native script's requirements |
 
+#### Pool sign-in
+
+For a pool ID, `verifySignature` accepts a signature from the pool cold key,
+whose hash is the pool ID, or from the pool's active calidus key (CIP-151). The
+active calidus key is the registration with the highest nonce, and an all-zero
+key revokes it, so after a revocation only the cold key signs for the pool. A
+COSE signature's protected `address` header must name the pool ID, and when the
+calidus key signed it may name the calidus ID instead.
+
+The pool must also be registered. `verifySignature` returns
+`{ error: 'Pool is not registered' }` for a pool that is retired or was never
+registered, whichever key signed. A pool with a pending retirement stays
+registered until the epoch its retirement certificate names begins.
+`validatePool` runs the same check on its own, so a server can refuse a pool
+before asking it to sign.
+
+Both lookups throw `ProviderError` when the provider cannot be reached, so an
+outage never reads as an unregistered pool or a missing key.
+
 ### Auth (`@lerna-labs/ekklesia-helpers/auth`)
 
 | Export        | Description                                              |
@@ -94,9 +115,10 @@ await fetchIdentity('pool1qqqqqdk4zh...');
 | Export              | Description                                                        |
 | ------------------- | ------------------------------------------------------------------ |
 | `getScript`         | Fetches a native script by script hash                             |
-| `fetchCalidusKey`   | Fetches the calidus (pool cold) key for a stake pool               |
+| `fetchCalidusKey`   | Fetches the latest calidus key registration for a stake pool       |
 | `fetchDrepName`     | Fetches the on-chain registered name for a DRep                    |
 | `validateDrep`      | Returns true only when the DRep ID is currently registered         |
+| `validatePool`      | Returns true only when the stake pool is currently registered      |
 | `fetchHandle`       | Resolves the most representative ADA Handle for an address         |
 | `fetchHandles`      | Resolves every ADA Handle held by an address, in a stable order    |
 | `fetchTxInfo`       | Fetches detailed transaction info                                  |
