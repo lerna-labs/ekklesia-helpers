@@ -1,5 +1,22 @@
 # @lerna-labs/ekklesia-helpers
 
+## 3.0.0
+
+### Major Changes
+
+- 6c27bb2: `mongoose` moves from `dependencies` to `peerDependencies`, with the range `^9.11.4`. The package no longer installs a copy of its own, so `connectToDatabase`, `disconnectFromDatabase`, `checkDatabaseConnection`, `isDatabaseConnected` and `checkDatabaseConnectionMW` act on the same mongoose instance as the consumer's models. Before, a consumer whose range did not overlap this package's got a second copy, and its models then queried a connection that was never opened and failed with `buffering timed out`.
+
+  **Breaking:** a consumer whose own `mongoose` range does not overlap `^9.11.4` now fails to install with `ERESOLVE unable to resolve dependency tree`, where it used to get a second, nested copy. Consumers should declare `mongoose` themselves, so that their own models and these helpers share one instance.
+
+- e3c42e9: `verifySignature` now accepts a signature from a pool's cold key, whose hash is the pool ID, whether or not the pool has a calidus key. It previously accepted the cold key only from a pool with no calidus key, and required the calidus key once one was registered. A signature from the pool's active calidus key is still accepted, except when that key is all zeros, which CIP-151 defines as a revocation: an all-zero key now matches no signature. A COSE signature made with the cold key must name the pool ID in its protected `address` header, and one made with the calidus key may name the pool ID or the calidus ID. `verifySignature` now also requires the pool to be registered, and returns `{ error: 'Pool is not registered' }` for a pool that is retired or was never registered, whichever key signed. A pool whose retirement certificate names an epoch that has not yet begun is still registered. The new `validatePool` makes the same check on its own, returning `true` for a registered pool and `false` for a retired or unknown one, and throws `ProviderError` when no provider can answer, as `verifySignature` does. `validatePool` and the new `PoolStatus` type are exported from the package root and from `@lerna-labs/ekklesia-helpers/cardano`. The Koios calidus key lookup now asks for the highest-nonce registration only.
+
+  **Breaking:** the `CardanoProvider` interface adds `fetchPoolStatus(poolBech32): Promise<PoolStatus | null>`, which resolves to `null` for a pool that was never registered. A class that implements `CardanoProvider` must now add `fetchPoolStatus`.
+
+### Patch Changes
+
+- 1f3ddb8: Refresh the development-only `cross-spawn` lockfile entry to 7.1.2 (GHSA-ghv9-86vm-4v8m). It is a dependency of the lint and release toolchain, so this has no effect on consumers of the published package.
+- 480f24b: Lint with ESLint 10 and `@eslint/js` 10. The `Not a valid script hash` error thrown by `getScript` now carries the underlying decoder error as `cause`; its message is unchanged.
+
 ## 2.1.0
 
 ### Minor Changes
