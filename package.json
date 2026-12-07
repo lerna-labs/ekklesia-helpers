@@ -71,6 +71,11 @@
   "peerDependencies": {
     "mongoose": "^9.12.2"
   },
+  "peerDependenciesMeta": {
+    "mongoose": {
+      "optional": true
+    }
+  },
   "devDependencies": {
     "@changesets/cli": "^2.31.1",
     "@eslint/js": "^10.0.1",
