@@ -16,6 +16,13 @@ const { blake2bHex } = pkg;
 import { PublicKey, Ed25519Signature } from '@emurgo/cardano-serialization-lib-nodejs';
 import { getAddressType } from '../validation/address.js';
 import { getScript, fetchCalidusKey, validatePool } from '../cardano/cardanoApi.js';
+import {
+  prepareNativeScript,
+  readNativeScriptOptions,
+  nativeScriptKeyHashes,
+  type NativeScript,
+  type NativeScriptOptions,
+} from './nativeScript.js';
 
 /** A signature object as submitted by wallets. */
 export interface SignatureObject {
@@ -340,7 +347,8 @@ export async function verifySignature(
  * Checks if a signature is valid for a script-based address.
  *
  * Verifies that the signing key is one of the keys in the native script
- * and that the signature itself is cryptographically valid.
+ * and that the signature itself is cryptographically valid. It checks
+ * membership only, so it takes no time-lock mode.
  *
  * @param payload - The hex-encoded payload that was signed.
  * @param address - The bech32-encoded script address.
@@ -380,7 +388,12 @@ export async function isPartyToScript(
     return { error: 'Only native scripts are supported' };
   }
 
-  const criteria = getScriptCriteria(script_body.value as ScriptContents);
+  let scriptKeyHashes: string[];
+  try {
+    scriptKeyHashes = nativeScriptKeyHashes(script_body.value as NativeScript);
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : String(error) };
+  }
 
   let verification_key: InstanceType<typeof PublicKey>,
     ed_sig: InstanceType<typeof Ed25519Signature>,
@@ -396,7 +409,7 @@ export async function isPartyToScript(
   }
 
   const SignatureKeyHash = verification_key.hash();
-  if (criteria.keys.includes(SignatureKeyHash.to_hex())) {
+  if (scriptKeyHashes.includes(SignatureKeyHash.to_hex())) {
     return verification_key.verify(Buffer.from(signed_payload_hex, 'hex'), ed_sig);
   } else {
     return { error: 'The signature is not part of the script' };
@@ -417,6 +430,12 @@ interface ScriptContents {
  * Recursively processes `all`, `any`, and `atLeast` script types to determine
  * which keys can sign and how many signatures are required.
  *
+ * @deprecated This flattens a nested script into one key list with one
+ *   threshold, so `required` is only meaningful for a single-level script. For
+ *   `all [any [k1, k2], any [k3, k4]]` it demands four signatures, and for
+ *   `any [all [k1, k2], k3]` it accepts k1 alone. It also drops `before` and
+ *   `after` clauses and throws on a script whose root is a bare `sig`. Use
+ *   {@link evaluateNativeScript} instead.
  * @param script_contents - The native script value object.
  * @param carry - Accumulator for recursive processing (internal use).
  * @returns The extracted {@link ScriptCriteria}.
@@ -459,28 +478,80 @@ export function getScriptCriteria(
 }
 
 /**
+ * Copies a signature's fields into a plain object, reading each once with ordinary property
+ * access, so getters such as a Mongoose subdocument's are read as usual. The caller's object is
+ * never changed, and every later step reads the copy, so the key that is verified is the key that
+ * is counted.
+ */
+function snapshotSignature(sig: SignatureObject): SignatureObject {
+  if (typeof sig !== 'object' || sig === null) return sig;
+  const source = sig as unknown as Record<string, unknown>;
+  const copy: Record<string, unknown> = {};
+  for (const key of ['signature', 'publicKey', 'key', 'COSE_Sign1_hex', 'COSE_Key_hex']) {
+    const value = source[key];
+    if (value !== undefined) copy[key] = value;
+  }
+  return copy as SignatureObject;
+}
+
+/**
  * Validates multiple signatures against a native script's requirements.
  *
- * Checks each signature against the script's key list and counts valid,
- * non-duplicate signatures. Returns `true` if the number of valid signatures
- * meets or exceeds the script's `required` threshold.
+ * Collects the key hashes of the signatures that verify and belong to the
+ * script, without duplicates, and evaluates the script against them with
+ * {@link evaluateNativeScript}, so nested `all`, `any` and `atLeast` clauses
+ * are honoured. `options` is required and names the time-lock rule. Mode
+ * `cip88` counts every `before` and `after` as satisfied, as the Cardano Token
+ * Registry's `evaluatePolicy` does, and applies that rule to CIP-88 and CIP-151
+ * registrations, which define no time-lock rule of their own. Mode `strict`
+ * evaluates them against a slot, or a validity interval, as the ledger would. A script that is satisfied
+ * with no signature has no owner, so it returns a {@link SignatureError}.
+ *
+ * Missing, null or invalid `options` throw a {@link NativeScriptError}, and the
+ * promise rejects. The check runs before any provider lookup or signature work,
+ * so a caller written against the old four-argument form fails closed. It does
+ * not return a {@link SignatureError}, which is truthy and could be read as a
+ * result. The options and the script are each read once, and the no-owner guard
+ * and the verdict use the same parsed script and the same options. Each signature's
+ * fields are read once into a copy, which is verified once and counted by the key
+ * hash that was verified; the caller's objects are not changed. Script input
+ * must be finite: a cycle means the same object reached again, and an accessor or
+ * Proxy that returns a fresh object on every read can build an endless tree that
+ * this check cannot see.
  *
  * @param payload - The hex-encoded payload that was signed.
  * @param address - The bech32-encoded script address.
  * @param signatures - Array of signature objects from different signers.
- * @param script_body - Optional pre-fetched script body.
- * @returns `true` if enough valid signatures are present, `false` otherwise, or a {@link SignatureError}.
+ * @param script_body - Pre-fetched script body, or `undefined` to fetch it from the provider.
+ * @param options - The time-lock rule: `{ mode: 'cip88' }`, `{ mode: 'strict', slot }` or `{ mode: 'strict', interval }`.
+ * @returns `true` if the valid signatures satisfy the script, `false` otherwise,
+ *   or a {@link SignatureError}, which includes a malformed script and one that
+ *   needs no signature.
+ * @throws {@link NativeScriptError} if `options` is missing or invalid, including
+ *   a `strict` mode without exactly one of `slot` and `interval`.
  * @throws {@link ProviderError} if `script_body` is omitted and the provider is
  *   unreachable. Callers gating on completeness must treat a throw as "unknown"
  *   rather than falling through to the complete branch: a {@link SignatureError}
  *   is truthy, so `if (!result)` does not catch it.
+ *
+ * @example
+ * ```ts
+ * const result = await validateScriptSignatures(payloadHex, 'drep_script1...', signatures, undefined, {
+ *   mode: 'cip88',
+ * });
+ * if (result === true) console.log('Script satisfied');
+ * ```
  */
 export async function validateScriptSignatures(
   payload: string,
   address: string,
   signatures: SignatureObject[],
-  script_body?: Record<string, unknown>,
+  script_body: Record<string, unknown> | undefined,
+  options: NativeScriptOptions,
 ): Promise<boolean | SignatureError> {
+  // Options come first and are read once. A missing or invalid mode throws NativeScriptError, so
+  // it cannot be mistaken for a verdict, and the guard and the verdict below use this one value.
+  const rule = readNativeScriptOptions(options);
   if (!payload) return { error: 'Payload is missing' };
   if (!address) return { error: 'Signer address is not provided' };
   if (!Array.isArray(signatures)) return { error: 'Signatures must be an array' };
@@ -498,25 +569,48 @@ export async function validateScriptSignatures(
     return { error: 'Only native scripts are supported' };
   }
 
-  const script_criteria = getScriptCriteria(script_body.value as ScriptContents);
+  let prepared: ReturnType<typeof prepareNativeScript>;
+  try {
+    prepared = prepareNativeScript(script_body.value, rule);
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : String(error) };
+  }
+  if (!prepared.requiresSignature) {
+    return { error: 'Script can be satisfied without any signature' };
+  }
 
-  for (let sig of signatures) {
+  // Each signature is copied once, verified once, and counted by the key hash that was verified.
+  // Membership uses the key hashes of the script already parsed above, not a second read of it.
+  const scriptKeys = new Set(prepared.keyHashes);
+  const signers = new Set<string>();
+  for (const original of signatures) {
+    let sig: SignatureObject;
     try {
-      sig = standardize_signature(sig);
+      sig = standardize_signature(snapshotSignature(original));
     } catch (error) {
       return { error: error instanceof Error ? error.message : String(error) };
     }
-    const is_signature_in_script = await isPartyToScript(payload, address, sig, script_body);
-    if (is_signature_in_script === true) {
-      const { verification_key } = get_key_signature_and_payload(sig, payload);
-      const SignatureKeyHash = verification_key.hash().to_hex();
-      if (script_criteria.signers.includes(SignatureKeyHash)) {
-        continue; // Double signer — don't count
+    if (address_type.hashType !== 'script') continue;
+    try {
+      const { verification_key, ed_sig, signed_payload_hex } = get_key_signature_and_payload(
+        sig,
+        payload,
+      );
+      const keyHash = verification_key.hash().to_hex();
+      if (
+        scriptKeys.has(keyHash) &&
+        verification_key.verify(Buffer.from(signed_payload_hex, 'hex'), ed_sig)
+      ) {
+        signers.add(keyHash);
       }
-      script_criteria.signers.push(SignatureKeyHash);
-      script_criteria.signed++;
+    } catch {
+      // A malformed signature does not count, as in isPartyToScript.
     }
   }
 
-  return script_criteria.signed >= script_criteria.required;
+  try {
+    return prepared.evaluate(signers);
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : String(error) };
+  }
 }
