@@ -7,8 +7,19 @@ import {
   verifySignature,
   isPartyToScript,
   getScriptCriteria,
-  validateScriptSignatures,
+  validateScriptSignatures as validateScriptSignaturesRaw,
 } from './verifySignature.js';
+import { NativeScriptError, type NativeScriptOptions } from './nativeScript.js';
+
+// Most tests exercise the cip88 rule, so this passes it unless a test names another.
+const validateScriptSignatures = (
+  payload: string,
+  address: string,
+  signatures: Parameters<typeof validateScriptSignaturesRaw>[2],
+  script_body?: Record<string, unknown>,
+  options: NativeScriptOptions = { mode: 'cip88' },
+): ReturnType<typeof validateScriptSignaturesRaw> =>
+  validateScriptSignaturesRaw(payload, address, signatures, script_body, options);
 
 import {
   generic_payload,
@@ -1048,5 +1059,408 @@ describe('validateScriptSignatures', () => {
         ),
       ).toBe(true);
     });
+  });
+});
+
+describe('native scripts with nested clauses and a bare sig root', () => {
+  const keys = [0, 1, 2, 3].map(() => PrivateKey.generate_ed25519());
+  const hashes = keys.map((key) => key.to_public().hash().to_hex());
+  const sigOf = (key: PrivateKey): { signature: string; publicKey: string } => ({
+    signature: key.sign(Buffer.from(generic_payload, 'hex')).to_hex(),
+    publicKey: key.to_public().to_hex(),
+  });
+  const sigScript = (i: number): { type: 'sig'; keyHash: string } => ({
+    type: 'sig',
+    keyHash: hashes[i],
+  });
+  const body = (value: unknown): never => ({ type: 'timelock', value }) as never;
+  const address = ms.one.cip105;
+
+  it('accepts all [any, any] with one key from each branch', async () => {
+    const script = body({
+      type: 'all',
+      scripts: [
+        { type: 'any', scripts: [sigScript(0), sigScript(1)] },
+        { type: 'any', scripts: [sigScript(2), sigScript(3)] },
+      ],
+    });
+    expect(
+      await validateScriptSignatures(
+        generic_payload,
+        address,
+        [sigOf(keys[0]), sigOf(keys[2])],
+        script,
+      ),
+    ).toBe(true);
+    expect(
+      await validateScriptSignatures(
+        generic_payload,
+        address,
+        [sigOf(keys[0]), sigOf(keys[1])],
+        script,
+      ),
+    ).toBe(false);
+  });
+
+  it('does not accept one key of any [all [k0, k1], k2]', async () => {
+    const script = body({
+      type: 'any',
+      scripts: [{ type: 'all', scripts: [sigScript(0), sigScript(1)] }, sigScript(2)],
+    });
+    expect(await validateScriptSignatures(generic_payload, address, [sigOf(keys[0])], script)).toBe(
+      false,
+    );
+    expect(
+      await validateScriptSignatures(
+        generic_payload,
+        address,
+        [sigOf(keys[0]), sigOf(keys[1])],
+        script,
+      ),
+    ).toBe(true);
+    expect(await validateScriptSignatures(generic_payload, address, [sigOf(keys[2])], script)).toBe(
+      true,
+    );
+  });
+
+  it('counts a repeated signature once', async () => {
+    const script = body({ type: 'atLeast', required: 2, scripts: [sigScript(0), sigScript(1)] });
+    expect(
+      await validateScriptSignatures(
+        generic_payload,
+        address,
+        [sigOf(keys[0]), sigOf(keys[0])],
+        script,
+      ),
+    ).toBe(false);
+  });
+
+  it('counts the member signature when a non-member signature comes first', async () => {
+    const script = body({ type: 'all', scripts: [sigScript(0)] });
+    expect(
+      await validateScriptSignatures(
+        generic_payload,
+        address,
+        [sigOf(keys[1]), sigOf(keys[0])],
+        script,
+      ),
+    ).toBe(true);
+  });
+
+  it('does not let a non-member signature fill an atLeast threshold', async () => {
+    const script = body({ type: 'atLeast', required: 2, scripts: [sigScript(0), sigScript(1)] });
+    expect(
+      await validateScriptSignatures(
+        generic_payload,
+        address,
+        [sigOf(keys[0]), sigOf(keys[2])],
+        script,
+      ),
+    ).toBe(false);
+  });
+
+  it('accepts a bare sig root in validateScriptSignatures and isPartyToScript', async () => {
+    const script = body(sigScript(0));
+    expect(await validateScriptSignatures(generic_payload, address, [sigOf(keys[0])], script)).toBe(
+      true,
+    );
+    expect(await validateScriptSignatures(generic_payload, address, [sigOf(keys[1])], script)).toBe(
+      false,
+    );
+    expect(await isPartyToScript(generic_payload, address, sigOf(keys[0]), script)).toBe(true);
+    expect(await isPartyToScript(generic_payload, address, sigOf(keys[1]), script)).toEqual({
+      error: 'The signature is not part of the script',
+    });
+  });
+
+  it('refuses a script that needs no signature', async () => {
+    const refused = { error: 'Script can be satisfied without any signature' };
+    for (const value of [
+      { type: 'any', scripts: [sigScript(0), { type: 'before', slot: 5 }] },
+      { type: 'atLeast', required: 0, scripts: [sigScript(0)] },
+      { type: 'all', scripts: [{ type: 'before', slot: 5 }] },
+    ]) {
+      expect(
+        await validateScriptSignatures(generic_payload, address, [sigOf(keys[0])], body(value)),
+      ).toEqual(refused);
+    }
+  });
+
+  it('returns an error for a malformed script', async () => {
+    const result = await validateScriptSignatures(
+      generic_payload,
+      address,
+      [sigOf(keys[0])],
+      body({ type: 'all', scripts: 'x' }),
+    );
+    expect(result).toEqual({ error: 'all script requires a scripts array' });
+    expect(
+      await isPartyToScript(generic_payload, address, sigOf(keys[0]), body({ type: 'nope' })),
+    ).toEqual({ error: 'Unknown native script type: nope' });
+  });
+
+  it('reads the script once, so a getter cannot change it between guard and verdict', async () => {
+    let reads = 0;
+    const flaky = {
+      type: 'all',
+      get scripts(): unknown[] {
+        return ++reads === 1 ? [sigScript(0)] : [];
+      },
+    };
+    // A second read would give an empty all, which holds with no signers. The signatures make the
+    // per-signature path run, which must not read the script again.
+    expect(
+      await validateScriptSignatures(
+        generic_payload,
+        address,
+        [sigOf(keys[1]), sigOf(keys[2])],
+        body(flaky),
+      ),
+    ).toBe(false);
+    expect(reads).toBe(1);
+  });
+
+  it('reads the options once, so a getter cannot change the mode between guard and verdict', async () => {
+    let reads = 0;
+    const flaky = {
+      get mode(): 'strict' | 'cip88' {
+        return ++reads <= 2 ? 'strict' : 'cip88';
+      },
+      slot: 0,
+    };
+    const script = { type: 'any', scripts: [sigScript(0), { type: 'after', slot: 100 }] };
+    // Under cip88 the after lock holds with no signer, so the script has no owner. Strict at slot 0
+    // fails it, so the script needs a signature and no signer means false.
+    expect(
+      await validateScriptSignatures(generic_payload, address, [], body(script), flaky as never),
+    ).toBe(false);
+    expect(reads).toBe(1);
+  });
+
+  it('refuses a script with no owner under the cip88 rule', async () => {
+    const script = { type: 'any', scripts: [sigScript(0), { type: 'after', slot: 100 }] };
+    expect(await validateScriptSignatures(generic_payload, address, [], body(script))).toEqual({
+      error: 'Script can be satisfied without any signature',
+    });
+  });
+
+  it('counts the key that was verified, not a key a getter returns on a later read', async () => {
+    const script = body({ type: 'all', scripts: [sigScript(0), sigScript(1)] });
+    const signatureA = sigOf(keys[0]).signature;
+    let reads = 0;
+    const flipping = {
+      signature: signatureA,
+      get publicKey(): string {
+        reads++;
+        return (reads % 2 === 1 ? keys[0] : keys[1]).to_public().to_hex();
+      },
+    };
+    const before = { ...sigOf(keys[0]) };
+    expect(await validateScriptSignatures(generic_payload, address, [before], script)).toBe(false);
+    expect(
+      await validateScriptSignatures(generic_payload, address, [before, flipping], script),
+    ).toBe(false);
+  });
+
+  it('does not change the signature objects it is given', async () => {
+    const script = body({ type: 'all', scripts: [sigScript(0)] });
+    const given = sigOf(keys[0]);
+    const copy = { ...given };
+    expect(await validateScriptSignatures(generic_payload, address, [given], script)).toBe(true);
+    expect(given).toEqual(copy);
+  });
+
+  it('accepts a signature whose fields are getters and reads each field once', async () => {
+    const script = body({ type: 'all', scripts: [sigScript(0)] });
+    const { signature, publicKey } = sigOf(keys[0]);
+    const reads = { signature: 0, publicKey: 0 };
+    class GetterSignature {
+      get signature(): string {
+        reads.signature += 1;
+        return signature;
+      }
+      get publicKey(): string {
+        reads.publicKey += 1;
+        return publicKey;
+      }
+    }
+    expect(
+      await validateScriptSignatures(generic_payload, address, [new GetterSignature()], script),
+    ).toBe(true);
+    expect(reads).toEqual({ signature: 1, publicKey: 1 });
+  });
+
+  it('gives the same verdict for a script nested 100,000 levels deep', async () => {
+    let node: unknown = sigScript(0);
+    for (let i = 0; i < 100_000; i++) node = { type: 'all', scripts: [node] };
+    const run = (): Promise<boolean | { error: string }> =>
+      validateScriptSignatures(generic_payload, address, [sigOf(keys[0])], body(node));
+    expect(await run()).toBe(true);
+    expect(await run()).toBe(true);
+  });
+
+  it('keeps getScriptCriteria unchanged, including its throw on a bare sig root', () => {
+    expect(() => getScriptCriteria(sigScript(0) as never)).toThrow(TypeError);
+    const flat = getScriptCriteria({
+      type: 'all',
+      scripts: [
+        { type: 'any', scripts: [sigScript(0), sigScript(1)] },
+        { type: 'any', scripts: [sigScript(2), sigScript(3)] },
+      ],
+    } as never);
+    expect(flat.required).toBe(4);
+  });
+});
+
+describe('validateScriptSignatures time-lock modes', () => {
+  const key = PrivateKey.generate_ed25519();
+  const hash = key.to_public().hash().to_hex();
+  const signature = {
+    signature: key.sign(Buffer.from(generic_payload, 'hex')).to_hex(),
+    publicKey: key.to_public().to_hex(),
+  };
+  const body = (value: unknown): never => ({ type: 'timelock', value }) as never;
+  const address = ms.one.cip105;
+  const run = (
+    value: unknown,
+    options?: Parameters<typeof validateScriptSignatures>[4],
+    signatures = [signature],
+  ): Promise<boolean | { error: string }> =>
+    validateScriptSignatures(generic_payload, address, signatures, body(value), options);
+  const refused = { error: 'Script can be satisfied without any signature' };
+  const sigNode = { type: 'sig', keyHash: hash };
+
+  it('counts every lock as satisfied in cip88 mode and refuses a script with no owner', async () => {
+    const locked = { type: 'all', scripts: [sigNode, { type: 'before', slot: 10 }] };
+    expect(await run(locked)).toBe(true);
+    expect(await run(locked, { mode: 'cip88' })).toBe(true);
+    expect(await run({ type: 'any', scripts: [sigNode, { type: 'before', slot: 10 }] })).toEqual(
+      refused,
+    );
+  });
+
+  it('evaluates a before lock against the slot in strict mode', async () => {
+    const locked = { type: 'all', scripts: [sigNode, { type: 'before', slot: 10 }] };
+    expect(await run(locked, { mode: 'strict', slot: 9 })).toBe(true);
+    expect(await run(locked, { mode: 'strict', slot: 10 })).toBe(false);
+  });
+
+  it('evaluates an after lock against the slot in strict mode', async () => {
+    const locked = { type: 'all', scripts: [sigNode, { type: 'after', slot: 10 }] };
+    expect(await run(locked, { mode: 'strict', slot: 9 })).toBe(false);
+    expect(await run(locked, { mode: 'strict', slot: 10 })).toBe(true);
+  });
+
+  it('applies the guard in strict mode', async () => {
+    const open = { type: 'any', scripts: [sigNode, { type: 'before', slot: 10 }] };
+    expect(await run(open, { mode: 'strict', slot: 9 })).toEqual(refused);
+    expect(await run(open, { mode: 'strict', slot: 10 })).toBe(true);
+    expect(await run(open, { mode: 'strict', slot: 10 }, [])).toBe(false);
+  });
+
+  it('throws a NativeScriptError for options before it checks the other arguments', async () => {
+    await expect(
+      validateScriptSignaturesRaw('', address, [], undefined, undefined as never),
+    ).rejects.toBeInstanceOf(NativeScriptError);
+    await expect(
+      validateScriptSignaturesRaw('', address, [], undefined, {
+        mode: Object.create(null),
+      } as never),
+    ).rejects.toBeInstanceOf(NativeScriptError);
+    await expect(
+      validateScriptSignaturesRaw(generic_payload, address, [], undefined, {
+        get mode(): string {
+          throw new RangeError('getter');
+        },
+      } as never),
+    ).rejects.toBeInstanceOf(NativeScriptError);
+  });
+
+  it('throws for invalid options', async () => {
+    await expect(run(sigNode, { mode: 'strict' } as never)).rejects.toThrow(
+      'strict mode requires a slot or an interval',
+    );
+    await expect(run(sigNode, { mode: 'x' } as never)).rejects.toThrow('Unknown mode: x');
+  });
+
+  it('evaluates a strict interval', async () => {
+    const locked = { type: 'all', scripts: [sigNode, { type: 'before', slot: 10 }] };
+    const interval = (invalidHereafter: number): { mode: 'strict'; interval: object } => ({
+      mode: 'strict',
+      interval: { invalidHereafter },
+    });
+    expect(await run(locked, interval(10))).toBe(true);
+    expect(await run(locked, interval(11))).toBe(false);
+    expect(await run(locked, { mode: 'strict', interval: {} })).toBe(false);
+  });
+});
+
+describe('validateScriptSignatures requires options', () => {
+  const key = PrivateKey.generate_ed25519();
+  const hash = key.to_public().hash().to_hex();
+  const signature = {
+    signature: key.sign(Buffer.from(generic_payload, 'hex')).to_hex(),
+    publicKey: key.to_public().to_hex(),
+  };
+  const script = {
+    type: 'timelock',
+    value: { type: 'all', scripts: [{ type: 'sig', keyHash: hash }] },
+  };
+  const address = ms.one.cip105;
+  const raw = validateScriptSignaturesRaw as (...args: unknown[]) => Promise<unknown>;
+  const required = 'options with a mode of cip88 or strict are required';
+
+  afterEach(() => {
+    getScript.mockReset();
+  });
+
+  // script_body is undefined, so a provider lookup would be the next step if the check were missing.
+  it.each([
+    ['a three-argument call', [], required],
+    ['a four-argument call', [undefined], required],
+    ['null options', [undefined, null], required],
+    ['a string', [undefined, 'cip88'], required],
+    ['an empty object', [undefined, {}], 'Unknown mode: undefined'],
+    ['an unknown mode', [undefined, { mode: 'lenient' }], 'Unknown mode: lenient'],
+    [
+      'strict without a slot or interval',
+      [undefined, { mode: 'strict' }],
+      'strict mode requires a slot or an interval',
+    ],
+    [
+      'strict with both a slot and an interval',
+      [undefined, { mode: 'strict', slot: 1, interval: {} }],
+      'strict mode takes a slot or an interval, not both',
+    ],
+  ] as Array<[string, unknown[], string]>)(
+    'rejects %s before any lookup',
+    async (_name, rest, message) => {
+      getScript.mockResolvedValue(script);
+      await expect(raw(generic_payload, address, [signature], ...rest)).rejects.toThrow(message);
+      await expect(raw(generic_payload, address, [signature], ...rest)).rejects.toBeInstanceOf(
+        NativeScriptError,
+      );
+      expect(getScript).not.toHaveBeenCalled();
+    },
+  );
+
+  it('works in both modes when options are given', async () => {
+    expect(
+      await validateScriptSignaturesRaw(generic_payload, address, [signature], script as never, {
+        mode: 'cip88',
+      }),
+    ).toBe(true);
+    expect(
+      await validateScriptSignaturesRaw(generic_payload, address, [signature], script as never, {
+        mode: 'strict',
+        slot: 5,
+      }),
+    ).toBe(true);
+    expect(
+      await validateScriptSignaturesRaw(generic_payload, address, [signature], script as never, {
+        mode: 'strict',
+        interval: {},
+      }),
+    ).toBe(true);
   });
 });
