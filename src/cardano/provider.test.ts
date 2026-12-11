@@ -3,6 +3,8 @@ import { describe, it, expect, vi } from 'vitest';
 import {
   UnsupportedOperationError,
   ProviderError,
+  classifySubmitRefusal,
+  parseUtxoRef,
   shouldFallback,
   withFallback,
 } from './provider.js';
@@ -112,5 +114,38 @@ describe('withFallback', () => {
     await expect(withFallback(primary, secondary, (p) => p.fetchTxInfo('hash'))).rejects.toThrow(
       'also down',
     );
+  });
+});
+
+describe('parseUtxoRef', () => {
+  const hash = 'A1'.repeat(32);
+
+  it('splits a reference and lowercases its hash', () => {
+    expect(parseUtxoRef(`${hash}#0`)).toEqual({ txHash: 'a1'.repeat(32), index: 0 });
+    expect(parseUtxoRef(`${hash}#65535`)).toEqual({ txHash: 'a1'.repeat(32), index: 65535 });
+  });
+
+  it.each([[`${hash}#65536`], [`${hash}#01`], [`${hash}#`], [`${hash}`], ['ab#0'], [7]])(
+    'refuses %s',
+    (ref) => {
+      expect(parseUtxoRef(ref)).toBeNull();
+    },
+  );
+});
+
+describe('classifySubmitRefusal', () => {
+  it('reads a refusal naming spent inputs as inputs_spent', () => {
+    expect(classifySubmitRefusal('... (BadInputsUTxO (fromList [TxIn ...])) ...')).toMatchObject({
+      outcome: 'inputs_spent',
+    });
+    expect(classifySubmitRefusal('All inputs are spent.')).toMatchObject({
+      outcome: 'inputs_spent',
+    });
+  });
+
+  it('reads any other refusal as rejected and keeps a bounded copy of the text', () => {
+    const result = classifySubmitRefusal(` ${'x'.repeat(5_000)} `);
+    expect(result.outcome).toBe('rejected');
+    if (result.outcome === 'rejected') expect(result.detail).toHaveLength(2_000);
   });
 });

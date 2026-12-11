@@ -38,6 +38,141 @@ export interface PoolStatus {
   retiring_epoch: number | null;
 }
 
+/** A native asset held in an output. */
+export interface ChainAsset {
+  /** Policy id, 28 bytes as hex. */
+  policyId: string;
+  /** Asset name as hex; empty for the empty name. */
+  assetName: string;
+  quantity: bigint;
+}
+
+/** A transaction output as the chain reports it, looked up by its reference. */
+export interface ChainUtxo {
+  /** Id of the transaction that created the output, as hex. */
+  txHash: string;
+  /** Index of the output within that transaction. */
+  index: number;
+  /** Bech32 address the output sits at. */
+  address: string;
+  lovelace: bigint;
+  assets: ChainAsset[];
+  /** Datum hash as hex, or `null`. */
+  datumHash: string | null;
+  /** Inline datum as hex CBOR, or `null`. */
+  inlineDatum: string | null;
+  /** Hash of a reference script the output carries, as hex, or `null`. */
+  referenceScriptHash: string | null;
+  /**
+   * `true` once a transaction in a block has spent the output. A spend that
+   * is only in a mempool is not seen.
+   */
+  spent: boolean;
+}
+
+/** The provider's latest block. */
+export interface ChainTip {
+  /** Block hash as hex. */
+  hash: string;
+  /** Absolute slot of the block. */
+  slot: number;
+  /** Block number. */
+  blockHeight: number;
+  epochNo: number;
+  /** Block time in Unix seconds. */
+  time: number;
+}
+
+/** The protocol parameters a transaction without scripts is priced and sized by. */
+export interface ProtocolParams {
+  /** Epoch the parameters are in force for. */
+  epochNo: number;
+  /** Lovelace per byte of transaction (`txFeePerByte`). */
+  minFeeA: bigint;
+  /** Fixed lovelace per transaction (`txFeeFixed`). */
+  minFeeB: bigint;
+  /** Lovelace per byte of output for the minimum ada rule (`utxoCostPerByte`). */
+  coinsPerUtxoByte: bigint;
+  /** Largest transaction, in bytes. */
+  maxTxSize: number;
+  /** Largest serialized value of one output, in bytes. */
+  maxValueSize: number;
+}
+
+/** How deep a transaction is, as the provider sees the chain. */
+export interface TxStatus {
+  txHash: string;
+  /**
+   * Blocks made after the block holding the transaction, so `0` means it is
+   * in the provider's tip block. `null` means the provider has no block
+   * holding it: never seen, still in a mempool, dropped, rolled back, or not
+   * yet indexed all read the same, so `null` alone never means expired.
+   */
+  confirmations: number | null;
+}
+
+/** A transaction's metadata as the provider gives it in JSON. */
+export interface TxMetadata {
+  txHash: string;
+  /**
+   * The metadata by label, keyed by the label in decimal. `{}` means the
+   * transaction carries none. Each value is the provider's JSON rendering of
+   * that label's metadata, or `null` when it gave none.
+   */
+  metadata: Record<string, unknown>;
+}
+
+/** What a provider made of a submission it answered. */
+export type ProviderSubmitResult =
+  | { outcome: 'accepted'; txId: string }
+  | { outcome: 'inputs_spent'; detail: string }
+  | { outcome: 'rejected'; detail: string };
+
+/**
+ * Ledger refusals meaning some or all of a transaction's inputs are already
+ * spent. A node refuses a transaction it already holds or has included with
+ * the first, so neither says whether this transaction landed.
+ */
+const SPENT_INPUT_MARKERS = ['All inputs are spent', 'BadInputsUTxO'];
+
+/** Longest provider refusal text kept in a result. */
+const REFUSAL_MAX_CHARS = 2_000;
+
+/**
+ * Classifies the body of a submission the provider refused with HTTP 400.
+ *
+ * @param detail - The refusal text.
+ * @returns `inputs_spent` when the ledger named spent inputs, else `rejected`.
+ */
+export function classifySubmitRefusal(detail: string): ProviderSubmitResult {
+  const text = detail.trim().slice(0, REFUSAL_MAX_CHARS);
+  return SPENT_INPUT_MARKERS.some((marker) => text.includes(marker))
+    ? { outcome: 'inputs_spent', detail: text }
+    : { outcome: 'rejected', detail: text };
+}
+
+/** A `txhash#index` reference, split. */
+export interface UtxoRef {
+  txHash: string;
+  index: number;
+}
+
+/**
+ * Parses a `txhash#index` reference.
+ *
+ * @param ref - The reference.
+ * @returns The lowercase hash and the index, or `null` if it is not one.
+ */
+export function parseUtxoRef(ref: unknown): UtxoRef | null {
+  if (typeof ref !== 'string') return null;
+  const match = /^([0-9a-fA-F]{64})#(0|[1-9][0-9]{0,4})$/.exec(ref);
+  if (!match) return null;
+  const index = Number(match[2]);
+  // An output index is a 16-bit unsigned integer on the ledger.
+  if (index > 0xffff) return null;
+  return { txHash: match[1].toLowerCase(), index };
+}
+
 /** Thrown when a provider does not support a given operation. */
 export class UnsupportedOperationError extends Error {
   constructor(provider: string, operation: string) {
@@ -222,6 +357,39 @@ export interface CardanoProvider {
 }
 
 /**
+ * A {@link CardanoProvider} that also reads chain state and submits
+ * transactions. The built-in Koios and Blockfrost providers implement it.
+ */
+export interface CardanoChainProvider extends CardanoProvider {
+  /**
+   * Look up outputs by `txhash#index` reference. A reference the provider does
+   * not know is left out of the result; a provider failure throws.
+   */
+  fetchUtxos(refs: string[]): Promise<ChainUtxo[]>;
+
+  /** Fetch the provider's latest block. */
+  fetchTip(): Promise<ChainTip>;
+
+  /** Fetch the protocol parameters of the current epoch. */
+  fetchProtocolParams(): Promise<ProtocolParams>;
+
+  /** Fetch how many blocks deep a transaction is. */
+  fetchTxStatus(txHash: string): Promise<TxStatus>;
+
+  /**
+   * Fetch a transaction's metadata. `null` when the provider does not know the
+   * transaction; a provider failure throws.
+   */
+  fetchTxMetadata(txHash: string): Promise<TxMetadata | null>;
+
+  /**
+   * Submit a serialized transaction given as hex. Resolves with what the
+   * provider answered; throws when it gave no answer.
+   */
+  submitTx(txHex: string): Promise<ProviderSubmitResult>;
+}
+
+/**
  * Returns `true` if the error should trigger a fallback to the secondary provider.
  *
  * @param error - The caught error.
@@ -242,10 +410,10 @@ export function shouldFallback(error: unknown): boolean {
  * @param operation - A function that calls a provider method.
  * @returns The result from whichever provider succeeds.
  */
-export async function withFallback<T>(
-  primary: CardanoProvider,
-  secondary: CardanoProvider | null,
-  operation: (provider: CardanoProvider) => Promise<T>,
+export async function withFallback<T, P extends CardanoProvider = CardanoProvider>(
+  primary: P,
+  secondary: P | null,
+  operation: (provider: P) => Promise<T>,
 ): Promise<T> {
   try {
     return await operation(primary);
