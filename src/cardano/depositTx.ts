@@ -91,8 +91,9 @@ export interface BuildDepositTxParams {
    */
   invalidBefore?: number | null;
   /**
-   * First slot after the vote's window. When given, validity ends here at the
-   * latest. `null` or absent for none.
+   * Upper slot of the vote's window. When given, validity ends here at the
+   * latest, and the ledger accepts the transaction only in a slot below it.
+   * `null` or absent for none.
    */
   invalidHereafter?: number | null;
   protocolParams: DepositProtocolParams;

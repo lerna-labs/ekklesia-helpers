@@ -301,10 +301,15 @@ describe('verifyDeposit', () => {
       expect(await verify({ invalidBefore: ib, invalidHereafter: ih })).toBe(true);
     });
 
-    it('refuses a transaction in the window end slot with TOO_LATE', async () => {
+    it('passes a transaction in the window end slot', async () => {
       fetchTxInfo.mockResolvedValueOnce(inSlot(ih));
+      expect(await verify({ invalidBefore: ib, invalidHereafter: ih })).toBe(true);
+    });
+
+    it('refuses a transaction one slot after the window end with TOO_LATE', async () => {
+      fetchTxInfo.mockResolvedValueOnce(inSlot(ih + 1));
       expect(await verify({ invalidBefore: ib, invalidHereafter: ih })).toEqual({
-        error: `Transaction is in slot ${ih}, at or after slot ${ih}`,
+        error: `Transaction is in slot ${ih + 1}, after slot ${ih}`,
         code: 'TOO_LATE',
       });
     });
@@ -316,7 +321,7 @@ describe('verifyDeposit', () => {
       expect(await verify({ invalidBefore: ib })).toBe(true);
       fetchTxInfo.mockResolvedValueOnce(inSlot(ib - 1));
       expect(await verify({ invalidBefore: ib })).toMatchObject({ code: 'TOO_EARLY' });
-      fetchTxInfo.mockResolvedValueOnce(inSlot(ih));
+      fetchTxInfo.mockResolvedValueOnce(inSlot(ih + 1));
       expect(await verify({ invalidHereafter: ih })).toMatchObject({ code: 'TOO_LATE' });
     });
 
@@ -362,11 +367,21 @@ describe('verifyDeposit', () => {
       expect(fetchTxInfo).not.toHaveBeenCalled();
     });
 
-    it('rejects an empty window', async () => {
-      expect(await verify({ invalidBefore: ib, invalidHereafter: ib })).toEqual({
-        error: 'invalidBefore must be below invalidHereafter',
+    it('rejects an inverted window', async () => {
+      expect(await verify({ invalidBefore: ib + 1, invalidHereafter: ib })).toEqual({
+        error: 'invalidBefore must not be above invalidHereafter',
       });
       expect(fetchTxInfo).not.toHaveBeenCalled();
+    });
+
+    it('treats equal bounds as a window of one slot', async () => {
+      const one = { invalidBefore: ib, invalidHereafter: ib };
+      fetchTxInfo.mockResolvedValueOnce(inSlot(ib));
+      expect(await verify(one)).toBe(true);
+      fetchTxInfo.mockResolvedValueOnce(inSlot(ib - 1));
+      expect(await verify(one)).toMatchObject({ code: 'TOO_EARLY' });
+      fetchTxInfo.mockResolvedValueOnce(inSlot(ib + 1));
+      expect(await verify(one)).toMatchObject({ code: 'TOO_LATE' });
     });
   });
 
