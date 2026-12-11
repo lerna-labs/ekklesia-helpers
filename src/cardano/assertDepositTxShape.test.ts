@@ -4,9 +4,11 @@ import {
   Certificate,
   Certificates,
   Credential,
+  DataHash,
   GeneralTransactionMetadata,
   NativeScript,
   NativeScripts,
+  PlutusData,
   ScriptPubkey,
   StakeRegistration,
   TransactionMetadatum,
@@ -329,6 +331,22 @@ describe('assertDepositTxShape', () => {
     expect(codes(rebuildTx(tx.txHex, { outputs: [change] }), expected)).toContain(
       'OUTPUTS_MISMATCH',
     );
+  });
+
+  it('refuses a payment output that carries a datum hash or an inline datum', () => {
+    const { tx, expected } = setup(PAYMENT_REQ);
+    const change = output(expected.inputs[0].address, tx.change.lovelace, [['aa', 2n]]);
+    const withHash = output(depositAddress, 100_000_000n);
+    withHash.set_data_hash(DataHash.from_hex('ee'.repeat(32)));
+    const withInline = output(depositAddress, 100_000_000n);
+    withInline.set_plutus_data(PlutusData.from_hex('d87980'));
+    for (const payment of [withHash, withInline]) {
+      const found = codes(rebuildTx(tx.txHex, { outputs: [payment, change] }), expected);
+      // The datum also makes the transaction larger than its fee pays for.
+      expect(found.filter((code) => code !== 'FEE_BELOW_MINIMUM')).toEqual([
+        'PAYMENT_OUTPUT_MISMATCH',
+      ]);
+    }
   });
 
   it('refuses outputs below their minimum ada or above the value size', () => {

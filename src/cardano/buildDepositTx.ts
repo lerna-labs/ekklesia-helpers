@@ -28,6 +28,7 @@ import {
   Value,
 } from '@emurgo/cardano-serialization-lib-nodejs';
 
+import { assertDepositTxShape } from './assertDepositTxShape.js';
 import type { ChainAsset, ChainUtxo } from './provider.js';
 import { parseUtxoRef } from './provider.js';
 import {
@@ -158,6 +159,24 @@ function refuse(code: BuildDepositTxErrorCode, message: string): BuildDepositTxR
   return { ok: false, code, message };
 }
 
+/** Runs the shape check on a built transaction, so a builder defect refuses instead of returning. */
+function checked(result: BuildDepositTxResult, params: BuildDepositTxParams): BuildDepositTxResult {
+  if (!result.ok) return result;
+  const { tx } = result;
+  const shape = assertDepositTxShape(tx.txHex, {
+    requirement: params.requirement,
+    inputs: tx.inputs,
+    ttl: tx.ttl,
+    invalidBefore: tx.invalidBefore,
+    protocolParams: params.protocolParams,
+  });
+  if (shape.ok) return result;
+  return refuse(
+    'SHAPE_INVALID',
+    `The built transaction fails the shape check: ${shape.violations.map((v) => v.code).join(', ')}`,
+  );
+}
+
 function attempt(selected: ChainUtxo[], params: BuildDepositTxParams, fixed: Fixed): Attempt {
   const { requirement, protocolParams: pp } = params;
   const total = selected.reduce((sum, utxo) => sum + utxo.lovelace, 0n);
@@ -282,6 +301,9 @@ function selectionOrder(a: ChainUtxo, b: ChainUtxo): number {
  *   body.
  * - No other body field, and a witness set of vkey witnesses only.
  *
+ * Before returning, it runs {@link assertDepositTxShape} on the transaction it
+ * built and refuses with `SHAPE_INVALID` if the check fails.
+ *
  * @param params - The requirement, the resolved candidates, an optional
  *   required input, the tip slot, the vote's window in slots if it has one,
  *   and the protocol parameters.
@@ -354,7 +376,12 @@ export function buildDepositTx(params: BuildDepositTxParams): BuildDepositTxResu
   };
   if (requirement.payment) {
     const address = paymentAddressBytes(requirement.payment.address, requirement.networkId);
-    fixed.payment = encodeOutput(address as Buffer, requirement.payment.amount, []);
+    try {
+      fixed.payment = encodeOutput(address as Buffer, requirement.payment.amount, []);
+    } catch {
+      // A pointer whose naturals exceed 64 bits fits CIP-19 but not cardano-serialization-lib.
+      return refuse('INVALID_REQUEST', 'payment.address cannot be encoded');
+    }
     const min = minUtxoLovelace(fixed.payment.size, pp.coinsPerUtxoByte);
     if (requirement.payment.amount < min) {
       return refuse(
@@ -402,7 +429,8 @@ export function buildDepositTx(params: BuildDepositTxParams): BuildDepositTxResu
     }
     selected.push(candidate);
     const outcome = attempt(selected, params, fixed);
-    if (outcome.kind === 'built' || outcome.kind === 'refused') return outcome.result;
+    if (outcome.kind === 'built') return checked(outcome.result, params);
+    if (outcome.kind === 'refused') return outcome.result;
     if (outcome.kind === 'value_too_large') {
       // Skip a token output that overfilled the change; if the tokens already
       // selected overfill it, or the required input does, no selection can work.

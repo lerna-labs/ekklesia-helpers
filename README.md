@@ -245,10 +245,11 @@ lovelace as `bigint`.
    `invalidHereafter` slots, it refuses with `OUTSIDE_WINDOW` unless the tip is
    inside the window, and the transaction is valid from `invalidBefore` until
    the window's end or 1800 slots after the tip, whichever is sooner.
-3. Run `assertDepositTxShape` on the built bytes before storing them, and again
-   on the stored bytes before signing. It refuses a fee above `depositFeeCap`,
-   the fee of a transaction of the maximum size under the same protocol
-   parameters.
+3. `buildDepositTx` runs `assertDepositTxShape` on the transaction it built and
+   refuses with `SHAPE_INVALID` if the check fails. Run `assertDepositTxShape`
+   again on the stored bytes before signing. The check refuses a fee above
+   `depositFeeCap`, the fee of a transaction of the maximum size under the same
+   protocol parameters.
 4. Pass the wallet's `signTx` answer to `assembleDepositTx`. It keeps only valid
    witnesses from the inputs' payment keys and the stake key, and refuses with
    `STAKE_KEY_NOT_SIGNED` when only the stake key's witness is missing. Called

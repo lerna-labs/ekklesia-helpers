@@ -144,7 +144,9 @@ export type BuildDepositTxErrorCode =
   /** The change output would hold more value than one output may. */
   | 'CHANGE_VALUE_TOO_LARGE'
   /** The signed transaction would exceed the maximum transaction size. */
-  | 'TX_TOO_LARGE';
+  | 'TX_TOO_LARGE'
+  /** The built transaction fails {@link assertDepositTxShape}. */
+  | 'SHAPE_INVALID';
 
 /** The result of {@link buildDepositTx}. */
 export type BuildDepositTxResult =
@@ -342,14 +344,34 @@ export function messageLines(message: DepositMessage): string[] {
   return [...message.lines, message.code];
 }
 
+/** The largest coin a transaction can carry: a CBOR unsigned integer holds at most 64 bits. */
+const MAX_COIN = 2n ** 64n - 1n;
+
 /** Bech32 prefix of a Shelley payment address by network id (CIP-5). */
 const ADDRESS_PREFIX: Record<0 | 1, string> = { 0: 'addr_test', 1: 'addr' };
 
 /**
+ * Whether `payload` is exactly three variable-length naturals: a chain pointer
+ * (CIP-19, Pointers, and its ABNF annex). Each natural is a run of bytes with
+ * the top bit set, ended by one byte with the top bit clear.
+ */
+function isPointer(payload: Buffer): boolean {
+  let naturals = 0;
+  for (const byte of payload) if ((byte & 0x80) === 0) naturals++;
+  return naturals === 3 && (payload[payload.length - 1] & 0x80) === 0;
+}
+
+/**
  * Decodes a bech32 Shelley payment address on the given network.
  *
- * @returns The address bytes, or `null` if the prefix, header type or network
- *   tag does not fit (CIP-19, Shelley addresses: header types 0 to 7).
+ * The length must fit the header type (CIP-19, Shelley Addresses, and its ABNF
+ * annex): a header byte, then a 28-byte payment part, then for types 0 to 3 a
+ * 28-byte delegation part (57 bytes), for types 4 and 5 a chain pointer of
+ * three variable-length naturals (at least 32 bytes), and for types 6 and 7
+ * nothing (29 bytes).
+ *
+ * @returns The address bytes, or `null` if the prefix, header type, network
+ *   tag or length does not fit.
  */
 export function paymentAddressBytes(address: unknown, networkId: 0 | 1): Buffer | null {
   if (typeof address !== 'string') return null;
@@ -362,7 +384,14 @@ export function paymentAddressBytes(address: unknown, networkId: 0 | 1): Buffer 
   if (decoded.prefix !== ADDRESS_PREFIX[networkId]) return null;
   const bytes = Buffer.from(bech32.fromWords(decoded.words));
   if (bytes.length < 29 || bytes[0] >> 4 > 7 || (bytes[0] & 0x0f) !== networkId) return null;
-  return bytes;
+  const type = bytes[0] >> 4;
+  const fits =
+    type <= 3
+      ? bytes.length === 57
+      : type <= 5
+        ? isPointer(bytes.subarray(29))
+        : bytes.length === 29;
+  return fits ? bytes : null;
 }
 
 /**
@@ -443,15 +472,23 @@ export function requirementProblem(
   if (r.stakeKeyHash.toLowerCase() === r.cosignerKeyHash.toLowerCase()) {
     return invalid('The co-signer key and the stake key must differ');
   }
-  if (typeof r.treasuryDonation !== 'bigint' || r.treasuryDonation < 0n) {
-    return invalid('treasuryDonation must be a non-negative bigint');
+  if (
+    typeof r.treasuryDonation !== 'bigint' ||
+    r.treasuryDonation < 0n ||
+    r.treasuryDonation > MAX_COIN
+  ) {
+    return invalid('treasuryDonation must be a non-negative bigint of at most 64 bits');
   }
   if (r.payment !== null) {
     if (!r.payment || !paymentAddressBytes(r.payment.address, r.networkId)) {
       return invalid('payment.address must be a Shelley payment address on this network');
     }
-    if (typeof r.payment.amount !== 'bigint' || r.payment.amount <= 0n) {
-      return invalid('payment.amount must be a positive bigint');
+    if (
+      typeof r.payment.amount !== 'bigint' ||
+      r.payment.amount <= 0n ||
+      r.payment.amount > MAX_COIN
+    ) {
+      return invalid('payment.amount must be a positive bigint of at most 64 bits');
     }
   }
   if (r.treasuryDonation === 0n && r.payment === null) {

@@ -80,6 +80,29 @@ const PAYMENT_CANDIDATES: ChainUtxo[] = [
   }),
 ];
 
+const TEXT_LINE = 'Intersect Budget 2027 deposit';
+/** A donation and a payment in one transaction, with a text line. */
+const BOTH_REQUIREMENT = requirement({
+  payment: { address: depositAddress, amount: 100_000_000n },
+});
+
+/** The other kinds the bytes are pinned for, each built in {@link WINDOW}. */
+const WINDOWED_KINDS = {
+  donationNoText: {
+    requirement: requirement({ message: { lines: [], code: CODE } }),
+    candidates: DONATION_CANDIDATES,
+  },
+  paymentWithText: {
+    requirement: { ...PAYMENT_REQUIREMENT, message: { lines: [TEXT_LINE], code: CODE } },
+    candidates: PAYMENT_CANDIDATES,
+  },
+  bothWithText: { requirement: BOTH_REQUIREMENT, candidates: DONATION_CANDIDATES },
+  bothNoText: {
+    requirement: { ...BOTH_REQUIREMENT, message: { lines: [], code: CODE } },
+    candidates: DONATION_CANDIDATES,
+  },
+};
+
 const GOLDEN_DONATION = {
   txId: 'a70d5b226dc401ce483cf14a584e0801cafad552b6f37af519aee0f3d06a2ce1',
   txHex:
@@ -107,6 +130,60 @@ const GOLDEN_PAYMENT = {
     '646433353638393435333563313939353831336636',
 };
 
+const GOLDEN_DONATION_NO_TEXT = {
+  txId: 'afd59dfda80400da9437d1fa5078e1ff2e1fad457a55f776df03bdf141281071',
+  txHex:
+    '84a80082825820a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a100825820b2' +
+    'b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b201018182583900b89520cd956f' +
+    '7b0adbba16df0d26bd015a427955e3bf8faae069118d008b47844d92812fc30d1f0ac9b6fbf38778ccba9db8' +
+    '312ad90790791a11dec3a7021a0002df59031a086c85540758204f1d6707a3fd10ff6fc2ff3014b114adb758' +
+    '3576283441f80bda4e2cbd2e30a2081a086b30500e82581c008b47844d92812fc30d1f0ac9b6fbf38778ccba' +
+    '9db8312ad9079079581c8a95c8ed588306ea88860b54eb0c65e77dfab999789cc5e6ca008799161a3b9aca00' +
+    'a0f5a11902a2a1636d7367817840633461653362653262316563616161373539613166616133363236336237' +
+    '34373964343733623363363135646433353638393435333563313939353831336636',
+};
+const GOLDEN_PAYMENT_WITH_TEXT = {
+  txId: '9112907a3eedad4652e53d5c1c60f3f0fbafa1a73cb1648366310d4b0eb5d2ce',
+  txHex:
+    '84a70081825820c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c30201828258' +
+    '1d60fd5939fb5601e5b41eee666dba14c0a7d151d4cd9b0e16691ce3a9a41a05f5e100825839000d6a577e94' +
+    '41ad8ed9663931906e4d43ece8f82c712b1d0235affb06008b47844d92812fc30d1f0ac9b6fbf38778ccba9d' +
+    'b8312ad9079079821a02f816d3a1581cabababababababababababababababababababababababababababab' +
+    'a2400745746f6b656e05021a0002d9ad031a086c85540758203feeba5661825e3c6b56d66166773c8ecf030a' +
+    'f0a9051a6a6d88826b3907539b081a086b30500e82581c008b47844d92812fc30d1f0ac9b6fbf38778ccba9d' +
+    'b8312ad9079079581c8a95c8ed588306ea88860b54eb0c65e77dfab999789cc5e6ca008799a0f5a11902a2a1' +
+    '636d736782781d496e74657273656374204275646765742032303237206465706f7369747840633461653362' +
+    '6532623165636161613735396131666161333632363362373437396434373362336336313564643335363839' +
+    '3435333563313939353831336636',
+};
+const GOLDEN_BOTH_WITH_TEXT = {
+  txId: 'c4850ded4a1c42c9650388cdde27a80561ce99f2d557b975eceb35efc6a97737',
+  txHex:
+    '84a80082825820a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a100825820b2' +
+    'b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b201018282581d60fd5939fb5601' +
+    'e5b41eee666dba14c0a7d151d4cd9b0e16691ce3a9a41a05f5e10082583900b89520cd956f7b0adbba16df0d' +
+    '26bd015a427955e3bf8faae069118d008b47844d92812fc30d1f0ac9b6fbf38778ccba9db8312ad90790791a' +
+    '0be8d6f7021a0002eb09031a086c85540758203feeba5661825e3c6b56d66166773c8ecf030af0a9051a6a6d' +
+    '88826b3907539b081a086b30500e82581c008b47844d92812fc30d1f0ac9b6fbf38778ccba9db8312ad90790' +
+    '79581c8a95c8ed588306ea88860b54eb0c65e77dfab999789cc5e6ca008799161a3b9aca00a0f5a11902a2a1' +
+    '636d736782781d496e74657273656374204275646765742032303237206465706f7369747840633461653362' +
+    '6532623165636161613735396131666161333632363362373437396434373362336336313564643335363839' +
+    '3435333563313939353831336636',
+};
+const GOLDEN_BOTH_NO_TEXT = {
+  txId: '52404aff0d02630e73d25e54744f9b11b2a6ba476a36d65e67b6f90bf3822d0e',
+  txHex:
+    '84a80082825820a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a100825820b2' +
+    'b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b201018282581d60fd5939fb5601' +
+    'e5b41eee666dba14c0a7d151d4cd9b0e16691ce3a9a41a05f5e10082583900b89520cd956f7b0adbba16df0d' +
+    '26bd015a427955e3bf8faae069118d008b47844d92812fc30d1f0ac9b6fbf38778ccba9db8312ad90790791a' +
+    '0be8dc4b021a0002e5b5031a086c85540758204f1d6707a3fd10ff6fc2ff3014b114adb7583576283441f80b' +
+    'da4e2cbd2e30a2081a086b30500e82581c008b47844d92812fc30d1f0ac9b6fbf38778ccba9db8312ad90790' +
+    '79581c8a95c8ed588306ea88860b54eb0c65e77dfab999789cc5e6ca008799161a3b9aca00a0f5a11902a2a1' +
+    '636d736781784063346165336265326231656361616137353961316661613336323633623734373964343733' +
+    '623363363135646433353638393435333563313939353831336636',
+};
+
 function build(overrides: Partial<BuildDepositTxParams> = {}): ReturnType<typeof buildDepositTx> {
   return buildDepositTx({
     requirement: requirement(),
@@ -132,6 +209,18 @@ function expectRefusal(overrides: Partial<BuildDepositTxParams>, code: string): 
 function addressBytes(address: string): Buffer {
   return Buffer.from(bech32.fromWords(bech32.decode(address, 1023).words));
 }
+
+/** A test network address with exactly these bytes, valid bech32 whatever they hold. */
+function addressOf(hex: string): string {
+  return bech32.encode('addr_test', bech32.toWords(Buffer.from(hex, 'hex')), 1023);
+}
+
+/** A payment of 5 ada to an address with exactly these bytes. */
+function payingTo(hex: string): Partial<BuildDepositTxParams> {
+  return { requirement: requirement({ payment: { address: addressOf(hex), amount: 5_000_000n } }) };
+}
+
+const HASH = 'ab'.repeat(28);
 
 function blake256(bytes: Uint8Array): Buffer {
   return Buffer.from(blake2b(bytes, undefined, 32));
@@ -185,6 +274,30 @@ describe('buildDepositTx golden vectors', () => {
     expect(tx.witnessCount).toBe(3);
     expect(tx.invalidBefore).toBeNull();
     expect(tx.ttl).toBe(TIP_SLOT + 1_800);
+  });
+
+  it.each([
+    ['a donation with no text lines', WINDOWED_KINDS.donationNoText, GOLDEN_DONATION_NO_TEXT, 4],
+    ['a payment with a text line', WINDOWED_KINDS.paymentWithText, GOLDEN_PAYMENT_WITH_TEXT, 3],
+    [
+      'a donation and a payment with a text line',
+      WINDOWED_KINDS.bothWithText,
+      GOLDEN_BOTH_WITH_TEXT,
+      4,
+    ],
+    [
+      'a donation and a payment with no text lines',
+      WINDOWED_KINDS.bothNoText,
+      GOLDEN_BOTH_NO_TEXT,
+      4,
+    ],
+  ])('builds %s, in a window, to the same bytes every time', (_name, kind, golden, witnesses) => {
+    const tx = built({ ...kind, ...WINDOW });
+    expect(tx.txId).toBe(golden.txId);
+    expect(tx.txHex).toBe(golden.txHex);
+    expect(tx.witnessCount).toBe(witnesses);
+    expect(tx.invalidBefore).toBe(WINDOW.invalidBefore);
+    expect(tx.ttl).toBe(WINDOW.invalidHereafter);
   });
 });
 
@@ -278,6 +391,26 @@ describe('buildDepositTx bytes, read by an independent decoder', () => {
       lines: [],
       ttl: TIP_SLOT + 1_800,
       start: undefined,
+    },
+    {
+      name: 'donation and payment with a text line, in a window',
+      req: WINDOWED_KINDS.bothWithText.requirement,
+      candidates: WINDOWED_KINDS.bothWithText.candidates,
+      window: WINDOW,
+      keys: [0, 1, 2, 3, 7, 8, 14, 22],
+      lines: [TEXT_LINE],
+      ttl: WINDOW.invalidHereafter,
+      start: WINDOW.invalidBefore,
+    },
+    {
+      name: 'donation and payment with no text lines, in a window',
+      req: WINDOWED_KINDS.bothNoText.requirement,
+      candidates: WINDOWED_KINDS.bothNoText.candidates,
+      window: WINDOW,
+      keys: [0, 1, 2, 3, 7, 8, 14, 22],
+      lines: [],
+      ttl: WINDOW.invalidHereafter,
+      start: WINDOW.invalidBefore,
     },
   ];
 
@@ -602,6 +735,30 @@ describe('buildDepositTx shape', () => {
     expectRefusal({ requirement: long }, 'MESSAGE_LINE_TOO_LONG');
   });
 
+  it.each([
+    ['0, payment key and stake key', `00${HASH}${HASH}`],
+    ['1, script and stake key', `10${HASH}${HASH}`],
+    ['2, payment key and script', `20${HASH}${HASH}`],
+    ['3, script and script', `30${HASH}${HASH}`],
+    ['4, payment key and pointer', `40${HASH}010203`],
+    ['5, script and a multi-byte pointer', `50${HASH}8101ff7f03`],
+    ['6, payment key only', `60${HASH}`],
+    ['7, script only', `70${HASH}`],
+  ])('pays to a type %s address whose length fits', (_name, hex) => {
+    const tx = built(payingTo(hex));
+    const [body] = decode(tx.txHex) as [Map<number, unknown>];
+    const [payment] = body.get(1) as [Buffer, unknown][];
+    expect(payment[0].toString('hex')).toBe(hex);
+  });
+
+  it('refuses with SHAPE_INVALID a transaction whose bytes fail its own shape check', () => {
+    // CIP-19 allows a pointer natural with a leading zero group; the encoder writes it shorter,
+    // so the payment output would not carry the address bytes asked for.
+    const result = build(payingTo(`40${HASH}80010203`));
+    expect(result).toMatchObject({ ok: false, code: 'SHAPE_INVALID' });
+    if (!result.ok) expect(result.message).toContain('PAYMENT_OUTPUT_MISMATCH');
+  });
+
   it('refuses a payment below its minimum ada', () => {
     const req = requirement({ payment: { address: depositAddress, amount: 500_000n } });
     expectRefusal({ requirement: req }, 'PAYMENT_BELOW_MIN_UTXO');
@@ -678,6 +835,26 @@ describe('buildDepositTx shape', () => {
     ['a fractional window start', { invalidBefore: 1.5 }],
     ['a negative window end', { invalidHereafter: -1 }],
     ['candidates that are not a list', { candidates: null as never }],
+    ['a 40-byte type 0 payment address', payingTo(`00${'ab'.repeat(39)}`)],
+    ['a 58-byte type 0 payment address', payingTo(`00${HASH}${HASH}ab`)],
+    ['a 29-byte type 0 payment address', payingTo(`00${HASH}`)],
+    ['a 30-byte type 6 payment address', payingTo(`60${HASH}ab`)],
+    ['a 57-byte type 7 payment address', payingTo(`70${HASH}${HASH}`)],
+    ['a pointer address with two naturals', payingTo(`40${HASH}0102`)],
+    ['a pointer address with four naturals', payingTo(`40${HASH}01020304`)],
+    ['a pointer address ending inside a natural', payingTo(`40${HASH}010283`)],
+    ['a pointer address with no pointer', payingTo(`40${HASH}`)],
+    [
+      'a pointer address whose slot exceeds 64 bits',
+      payingTo(`40${HASH}${'82' + 'ff'.repeat(8) + '7f'}0203`),
+    ],
+    [
+      'a payment above 64 bits',
+      {
+        requirement: requirement({ payment: { address: depositAddress, amount: 2n ** 64n } }),
+      },
+    ],
+    ['a donation above 64 bits', { requirement: requirement({ treasuryDonation: 2n ** 64n }) }],
   ])('refuses %s as an invalid request', (_name, overrides) => {
     const result =
       overrides === null
