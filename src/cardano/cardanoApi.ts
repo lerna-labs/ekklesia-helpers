@@ -9,8 +9,17 @@
 
 import { ScriptHash } from '@emurgo/cardano-serialization-lib-nodejs';
 
-import type { CardanoProvider, PoolMetadata } from './provider.js';
-import { withFallback } from './provider.js';
+import type {
+  CardanoChainProvider,
+  ChainTip,
+  ChainUtxo,
+  PoolMetadata,
+  ProtocolParams,
+  ProviderSubmitResult,
+  TxStatus,
+} from './provider.js';
+import { parseUtxoRef, withFallback } from './provider.js';
+import { transactionIdOf } from './txBytes.js';
 import { KoiosProvider, getKoiosConfig } from './koiosProvider.js';
 import { BlockfrostProvider, getBlockfrostConfig } from './blockfrostProvider.js';
 
@@ -84,13 +93,16 @@ export interface DrepInfo {
 // Provider setup
 // ---------------------------------------------------------------------------
 
-let _primary: CardanoProvider | null = null;
-let _secondary: CardanoProvider | null = null;
+let _primary: CardanoChainProvider | null = null;
+let _secondary: CardanoChainProvider | null = null;
 
-function getProviders(): { primary: CardanoProvider; secondary: CardanoProvider | null } {
+function getProviders(): {
+  primary: CardanoChainProvider;
+  secondary: CardanoChainProvider | null;
+} {
   if (!_primary) {
-    let koios: CardanoProvider | null = null;
-    let blockfrost: CardanoProvider | null = null;
+    let koios: CardanoChainProvider | null = null;
+    let blockfrost: CardanoChainProvider | null = null;
 
     try {
       koios = new KoiosProvider(getKoiosConfig());
@@ -599,4 +611,162 @@ export async function fetchIdentity(bech32Id: string): Promise<NameResult | null
       };
     }
   }
+}
+
+// ---------------------------------------------------------------------------
+// Chain state and submission
+// ---------------------------------------------------------------------------
+
+/**
+ * Looks up transaction outputs by `txhash#index` reference.
+ *
+ * Every field comes from the chain, including whether the output is spent.
+ * A spend that is still in a mempool is not seen.
+ *
+ * @param refs - References in `txhash#index` form. Duplicates are looked up once.
+ * @returns The outputs the provider knows, in no particular order. A
+ *   reference missing from the result is one the provider does not know.
+ * @throws {@link ProviderError} if no provider could answer: which outputs
+ *   exist, and whether they are spent, is then unknown.
+ * @throws Error if a reference is not in `txhash#index` form.
+ *
+ * @example
+ * ```ts
+ * const utxos = await fetchUtxosByRef(['5f0c...e1#0', '5f0c...e1#1']);
+ * const unspent = utxos.filter((u) => !u.spent);
+ * ```
+ */
+export async function fetchUtxosByRef(refs: readonly string[]): Promise<ChainUtxo[]> {
+  const unique = new Set<string>();
+  for (const ref of refs) {
+    const parsed = parseUtxoRef(ref);
+    if (!parsed) throw new Error(`Not a UTxO reference: ${String(ref)}`);
+    unique.add(`${parsed.txHash}#${parsed.index}`);
+  }
+  if (unique.size === 0) return [];
+  const { primary, secondary } = getProviders();
+  return withFallback(primary, secondary, (p) => p.fetchUtxos([...unique]));
+}
+
+/**
+ * Fetches the provider's latest block.
+ *
+ * Use its slot, never the host clock, wherever a transaction's validity is
+ * set or judged.
+ *
+ * @returns The tip.
+ * @throws {@link ProviderError} if no provider could answer.
+ *
+ * @example
+ * ```ts
+ * const { slot } = await fetchChainTip();
+ * ```
+ */
+export async function fetchChainTip(): Promise<ChainTip> {
+  const { primary, secondary } = getProviders();
+  return withFallback(primary, secondary, (p) => p.fetchTip());
+}
+
+/**
+ * Fetches the current epoch's protocol parameters that price and size a
+ * transaction without scripts.
+ *
+ * @returns The parameters, every one present and positive.
+ * @throws {@link ProviderError} if no provider could answer, or the answer
+ *   lacked a parameter.
+ *
+ * @example
+ * ```ts
+ * const params = await fetchProtocolParams();
+ * console.log(params.minFeeA, params.minFeeB);
+ * ```
+ */
+export async function fetchProtocolParams(): Promise<ProtocolParams> {
+  const { primary, secondary } = getProviders();
+  return withFallback(primary, secondary, (p) => p.fetchProtocolParams());
+}
+
+/**
+ * Fetches how many blocks deep a transaction is.
+ *
+ * @param txHash - Transaction id as 64 hex characters.
+ * @returns The status. `confirmations` is `null` when the provider has no
+ *   block holding the transaction, which on its own never means it expired.
+ * @throws {@link ProviderError} if no provider could answer.
+ * @throws Error if `txHash` is not 64 hex characters.
+ *
+ * @example
+ * ```ts
+ * const { confirmations } = await fetchTxStatus(txId);
+ * if (confirmations !== null && confirmations >= 10) settle();
+ * ```
+ */
+export async function fetchTxStatus(txHash: string): Promise<TxStatus> {
+  if (typeof txHash !== 'string' || !/^[0-9a-fA-F]{64}$/.test(txHash)) {
+    throw new Error('Not a transaction hash');
+  }
+  const { primary, secondary } = getProviders();
+  return withFallback(primary, secondary, (p) => p.fetchTxStatus(txHash.toLowerCase()));
+}
+
+/** The result of {@link submitTransaction}. */
+export interface SubmitTxResult {
+  /**
+   * - `accepted`: a node took the transaction into its mempool.
+   * - `inputs_spent`: the ledger named spent inputs. The transaction may
+   *   already be in a mempool or a block, or another transaction may have
+   *   spent them; only a chain read tells which.
+   * - `rejected`: the ledger refused the transaction for another reason.
+   * - `unknown`: no provider gave an answer. The transaction may or may not
+   *   have reached a node.
+   */
+  outcome: 'accepted' | 'inputs_spent' | 'rejected' | 'unknown';
+  /** blake2b-256 of the submitted body bytes, never the id a provider returned. */
+  txId: string;
+  /** The provider's explanation for anything but `accepted`. */
+  detail: string | null;
+}
+
+/**
+ * Submits a signed transaction.
+ *
+ * Submitting the same bytes again is safe: a transaction can be included at
+ * most once. A provider failure is reported as `unknown`, never as a refusal.
+ *
+ * @param txHex - The signed transaction as hex.
+ * @returns The outcome and the transaction id taken from the body bytes.
+ * @throws Error if `txHex` is not a serialized transaction, or no provider is
+ *   configured.
+ *
+ * @example
+ * ```ts
+ * const { outcome, txId } = await submitTransaction(signedTxHex);
+ * if (outcome === 'inputs_spent' || outcome === 'unknown') {
+ *   // Settle by reading the chain for txId; never build a second transaction here.
+ * }
+ * ```
+ */
+export async function submitTransaction(txHex: string): Promise<SubmitTxResult> {
+  const txId = transactionIdOf(txHex);
+  const { primary, secondary } = getProviders();
+  let result: ProviderSubmitResult;
+  try {
+    result = await withFallback(primary, secondary, (p) => p.submitTx(txHex.toLowerCase()));
+  } catch (error) {
+    return {
+      outcome: 'unknown',
+      txId,
+      detail: error instanceof Error ? error.message : String(error),
+    };
+  }
+  if (result.outcome === 'accepted') {
+    return result.txId === txId
+      ? { outcome: 'accepted', txId, detail: null }
+      : {
+          outcome: 'unknown',
+          txId,
+          detail: `Provider answered with transaction id ${result.txId}`,
+        };
+  }
+  return { outcome: result.outcome, txId, detail: result.detail };
 }

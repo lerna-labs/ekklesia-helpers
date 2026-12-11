@@ -12,6 +12,12 @@ export {
   fetchName,
   fetchIdentity,
   resetProviders,
+  fetchUtxosByRef,
+  fetchChainTip,
+  fetchProtocolParams,
+  fetchTxStatus,
+  submitTransaction,
+  type SubmitTxResult,
   type CalidusKey,
   type NameResult,
   type TxPaymentAddr,
@@ -22,8 +28,15 @@ export {
 
 export {
   type CardanoProvider,
+  type CardanoChainProvider,
   type PoolMetadata,
   type PoolStatus,
+  type ChainAsset,
+  type ChainUtxo,
+  type ChainTip,
+  type ProtocolParams,
+  type TxStatus,
+  type ProviderSubmitResult,
   UnsupportedOperationError,
   ProviderError,
   ProviderAuthError,
@@ -31,3 +44,30 @@ export {
 } from './provider.js';
 
 export { verifyDeposit, type DepositOptions, type DepositError } from './verifyDeposit.js';
+
+export {
+  DEPOSIT_MAX_INPUTS,
+  DEPOSIT_VALIDITY_SLOTS,
+  DEPOSIT_MESSAGE_LABEL,
+  DEPOSIT_MESSAGE_LINE_MAX_BYTES,
+  depositMessageHash,
+  depositFeeCap,
+  type DepositProtocolParams,
+  type DepositPayment,
+  type DepositMessage,
+  type DepositRequirement,
+  type BuildDepositTxParams,
+  type DepositTxRecord,
+  type BuildDepositTxErrorCode,
+  type BuildDepositTxResult,
+  type DepositTxExpectation,
+  type DepositShapeViolation,
+  type DepositShapeResult,
+  type VkeyWitness,
+  type AssembleDepositTxParams,
+  type AssembleDepositTxErrorCode,
+  type AssembleDepositTxResult,
+} from './depositTx.js';
+export { buildDepositTx } from './buildDepositTx.js';
+export { assertDepositTxShape } from './assertDepositTxShape.js';
+export { assembleDepositTx } from './assembleDepositTx.js';
