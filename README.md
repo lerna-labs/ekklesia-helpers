@@ -242,10 +242,10 @@ lovelace as `bigint`.
    transaction with the values to store. Every deposit carries a CIP-20 message
    (label 674) whose last line is the vote's deposit code,
    `depositCode(instanceId, voteId)`. Given a window as `invalidBefore` and
-   `invalidHereafter` slots, it refuses with `OUTSIDE_WINDOW` unless the tip is
-   inside the window, and the transaction is valid from `invalidBefore` until
-   `invalidHereafter` (the ledger accepts it only in a slot below that one) or
-   1800 slots after the tip, whichever is sooner.
+   `invalidHereafter` slots, it refuses with `OUTSIDE_WINDOW` unless
+   `invalidBefore <= tip < invalidHereafter`, and the transaction is valid from
+   `invalidBefore` until `invalidHereafter` (the ledger accepts it only in a
+   slot below that one) or 1800 slots after the tip, whichever is sooner.
 3. `buildDepositTx` runs `assertDepositTxShape` on the transaction it built and
    refuses with `SHAPE_INVALID` if the check fails. Run `assertDepositTxShape`
    again on the stored bytes before signing. The check refuses a fee above
