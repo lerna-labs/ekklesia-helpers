@@ -30,8 +30,8 @@ export interface DepositOptions {
    */
   invalidBefore?: number;
   /**
-   * First slot after the window: a transaction in a block at this slot or a
-   * higher one is refused with code `TOO_LATE`. Unset skips this bound.
+   * Last slot of the window: a transaction in a block at a higher slot is
+   * refused with code `TOO_LATE`. Unset skips this bound.
    */
   invalidHereafter?: number;
   /**
@@ -49,7 +49,7 @@ export interface DepositError {
   /**
    * A stable code for the refusals a caller may need to tell apart:
    * `TOO_EARLY` when the block's slot is below `invalidBefore`, `TOO_LATE`
-   * when it is at or above `invalidHereafter`, `DEPOSIT_CODE_MISMATCH` when
+   * when it is above `invalidHereafter`, `DEPOSIT_CODE_MISMATCH` when
    * the message does not end in `depositCode`, and `TOO_FEW_CONFIRMATIONS`
    * when the depth is below `minConfirmations`. Absent for every other
    * refusal.
@@ -61,9 +61,8 @@ export interface DepositError {
  * Verify that a transaction meets deposit/donation requirements
  * and that a specific stake key contributed to it.
  *
- * The window is checked on the slot of the block holding the transaction, as
- * the ledger checks a validity interval: it passes when
- * `invalidBefore <= slot < invalidHereafter`.
+ * The window is checked on the slot of the block holding the transaction: it
+ * passes when `invalidBefore <= slot <= invalidHereafter`.
  *
  * The code check follows CIP-20 (Specification, and Handling ill-formed 674
  * metadata): label 674 holds a map whose `msg` key is an array of strings,
@@ -130,9 +129,9 @@ export async function verifyDeposit(
   if (
     invalidBefore !== undefined &&
     invalidHereafter !== undefined &&
-    invalidBefore >= invalidHereafter
+    invalidBefore > invalidHereafter
   ) {
-    return { error: 'invalidBefore must be below invalidHereafter' };
+    return { error: 'invalidBefore must not be above invalidHereafter' };
   }
   if (depositCode !== undefined && !/^[0-9a-f]{64}$/.test(depositCode)) {
     return { error: 'depositCode must be 64 lowercase hex characters' };
@@ -203,9 +202,9 @@ export async function verifyDeposit(
         code: 'TOO_EARLY',
       };
     }
-    if (invalidHereafter !== undefined && slot >= invalidHereafter) {
+    if (invalidHereafter !== undefined && slot > invalidHereafter) {
       return {
-        error: `Transaction is in slot ${slot}, at or after slot ${invalidHereafter}`,
+        error: `Transaction is in slot ${slot}, after slot ${invalidHereafter}`,
         code: 'TOO_LATE',
       };
     }
