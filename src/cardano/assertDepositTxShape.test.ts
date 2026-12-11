@@ -16,8 +16,8 @@ import cbor from 'cbor';
 import { describe, expect, it } from 'vitest';
 
 import {
+  CODE,
   PARAMS,
-  BINDING_ID,
   TIP_SLOT,
   asset,
   depositAddress,
@@ -45,7 +45,12 @@ import { blake2b256Hex, dummyWitnessSet, joinTransaction, ledgerMinFee } from '.
 
 const PAYMENT_REQ = requirement({ payment: { address: depositAddress, amount: 100_000_000n } });
 
-function setup(req: DepositRequirement = requirement()): {
+const OTHER_CODE = 'e24077e48b3e857802b6d8cd2df41183ea215d7adc828b87185118be70133988';
+
+function setup(
+  req: DepositRequirement = requirement(),
+  invalidBefore: number | null = null,
+): {
   tx: DepositTxRecord;
   expected: DepositTxExpectation;
 } {
@@ -56,14 +61,33 @@ function setup(req: DepositRequirement = requirement()): {
       utxo({ txHash: txHashOf(0xb2), lovelace: 800_000_000n, address: secondProposerAddress }),
     ],
     tipSlot: TIP_SLOT,
+    invalidBefore,
     protocolParams: PARAMS,
   });
   if (!result.ok) throw new Error(result.code);
   const tx = result.tx;
   return {
     tx,
-    expected: { requirement: req, inputs: tx.inputs, ttl: tx.ttl, protocolParams: PARAMS },
+    expected: {
+      requirement: req,
+      inputs: tx.inputs,
+      ttl: tx.ttl,
+      invalidBefore: tx.invalidBefore,
+      protocolParams: PARAMS,
+    },
   };
+}
+
+/** A label 674 message with the given lines, and the matching auxiliary data hash. */
+function message(lines: string[]): { aux: AuxiliaryData; auxHash: string } {
+  const aux = AuxiliaryData.new();
+  const metadata = GeneralTransactionMetadata.new();
+  metadata.insert(
+    BigNum.from_str('674'),
+    TransactionMetadatum.from_bytes(cbor.encode(new Map([['msg', lines]]))),
+  );
+  aux.set_metadata(metadata);
+  return { aux, auxHash: blake2b256Hex(Buffer.from(aux.to_bytes())) };
 }
 
 function codes(txHex: string, expected: DepositTxExpectation): DepositShapeViolation['code'][] {
@@ -95,34 +119,38 @@ describe('assertDepositTxShape', () => {
     );
   });
 
-  it('refuses a message without the salted hash line, or with another', () => {
+  it('accepts a message whose last line is exactly the code', () => {
     const { tx, expected } = setup();
-    const textOnly = AuxiliaryData.new();
-    const metadata = GeneralTransactionMetadata.new();
-    metadata.insert(
-      BigNum.from_str('674'),
-      TransactionMetadatum.from_bytes(
-        cbor.encode(new Map([['msg', ['Intersect Budget 2027 deposit']]])),
-      ),
-    );
-    textOnly.set_metadata(metadata);
-    const noHash = rebuildTx(tx.txHex, {
-      aux: textOnly,
-      auxHash: blake2b256Hex(Buffer.from(textOnly.to_bytes())),
-    });
-    expect(codes(noHash, expected)).toEqual(['AUXILIARY_DATA_MISMATCH']);
+    expect(
+      codes(rebuildTx(tx.txHex, message(['Intersect Budget 2027 deposit', CODE])), expected),
+    ).toEqual([]);
+  });
 
-    const otherSalt = {
+  it.each([
+    ['without the code', ['Intersect Budget 2027 deposit']],
+    ['with the code present but not last', [CODE, 'Intersect Budget 2027 deposit']],
+    ['with another code last', ['Intersect Budget 2027 deposit', OTHER_CODE]],
+    ['with two codes', ['Intersect Budget 2027 deposit', OTHER_CODE, CODE]],
+    ['with the code in uppercase', ['Intersect Budget 2027 deposit', CODE.toUpperCase()]],
+  ])('refuses a message %s', (_name, lines) => {
+    const { tx, expected } = setup();
+    // A longer message also outgrows the fee; only the message check is under test here.
+    expect(
+      codes(rebuildTx(tx.txHex, message(lines)), expected).filter(
+        (code) => code !== 'FEE_BELOW_MINIMUM',
+      ),
+    ).toEqual(['AUXILIARY_DATA_MISMATCH']);
+  });
+
+  it('refuses a transaction carrying the code of another vote', () => {
+    const { tx, expected } = setup();
+    const otherVote = {
       ...expected,
       requirement: requirement({
-        message: {
-          lines: ['Intersect Budget 2027 deposit'],
-          bindingId: BINDING_ID,
-          salt: 'ab'.repeat(32),
-        },
+        message: { lines: ['Intersect Budget 2027 deposit'], code: OTHER_CODE },
       }),
     };
-    expect(codes(tx.txHex, otherSalt)).toEqual(['AUXILIARY_DATA_MISMATCH']);
+    expect(codes(tx.txHex, otherVote)).toEqual(['AUXILIARY_DATA_MISMATCH']);
   });
 
   it('refuses an auxiliary data hash that does not match', () => {
@@ -201,6 +229,24 @@ describe('assertDepositTxShape', () => {
     expect(codes(rebuildTx(tx.txHex, { ttl: null }), expected)).toEqual(
       expect.arrayContaining(['BODY_KEY_MISSING', 'TTL_MISMATCH']),
     );
+  });
+
+  it('accepts the validity start it expects and refuses another, none, or one not expected', () => {
+    const start = TIP_SLOT - 100;
+    const { tx, expected } = setup(requirement(), start);
+    expect(expected.invalidBefore).toBe(start);
+    expect(codes(tx.txHex, expected)).toEqual([]);
+    expect(codes(rebuildTx(tx.txHex, { invalidBefore: start + 1 }), expected)).toEqual([
+      'VALIDITY_START_MISMATCH',
+    ]);
+    expect(codes(rebuildTx(tx.txHex, { invalidBefore: null }), expected)).toEqual([
+      'BODY_KEY_MISSING',
+    ]);
+    expect(codes(tx.txHex, { ...expected, invalidBefore: null })).toEqual(['BODY_KEY_UNEXPECTED']);
+    const plain = setup();
+    expect(codes(plain.tx.txHex, { ...plain.expected, invalidBefore: start })).toEqual([
+      'BODY_KEY_MISSING',
+    ]);
   });
 
   it('refuses required signers other than the co-signer and the stake key', () => {
@@ -342,6 +388,9 @@ describe('assertDepositTxShape', () => {
       null,
       { ...expected, inputs: [] },
       { ...expected, ttl: -1 },
+      { ...expected, invalidBefore: -1 },
+      { ...expected, invalidBefore: 1.5 },
+      { ...expected, invalidBefore: expected.ttl },
       { ...expected, protocolParams: { ...PARAMS, minFeeB: 0n } },
       { ...expected, requirement: { ...expected.requirement, stakeKeyHash: 'ab' } },
     ]) {

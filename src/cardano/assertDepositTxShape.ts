@@ -139,14 +139,16 @@ function messageOf(node: CborNode): string[] | null {
  * It checks the bytes, not any builder's report: the body keys present and
  * absent, the inputs, both outputs (address bytes, exact amounts, tokens,
  * minimum ada, value size), value conservation, the fee against the minimum
- * for the signed size and against {@link depositFeeCap}, the validity end,
- * the message (label 674, ending in the 64-character salted hash line) and its
- * hash in the body, the two required signers, the donation, a witness
- * set of vkey witnesses only, and the maximum transaction size.
+ * for the signed size and against {@link depositFeeCap}, the validity end and
+ * start, the message (label 674 per CIP-20 Specification, its last line exactly
+ * the deposit code) and its hash in the body, the two required signers, the
+ * donation, a witness set of vkey witnesses only, and the maximum transaction
+ * size.
  *
  * @param txHex - The transaction as hex, unsigned or signed.
  * @param expected - The requirement plus what was stored at build time: the
- *   inputs in selection order, the validity end and the protocol parameters.
+ *   inputs in selection order, the validity end, the validity start if the
+ *   body sets one, and the protocol parameters.
  * @returns `ok` with the transaction id and fee, or every rule broken, each
  *   with a stable code.
  *
@@ -156,6 +158,7 @@ function messageOf(node: CborNode): string[] | null {
  *   requirement,
  *   inputs: built.tx.inputs,
  *   ttl: built.tx.ttl,
+ *   invalidBefore: built.tx.invalidBefore,
  *   protocolParams,
  * });
  * if (!shape.ok) throw new Error(shape.violations.map((v) => v.code).join(', '));
@@ -187,6 +190,16 @@ export function assertDepositTxShape(
   if (!Number.isSafeInteger(expected.ttl) || expected.ttl < 0) {
     return fail('INVALID_EXPECTATION', 'expected.ttl must be a non-negative integer');
   }
+  const invalidBefore = expected.invalidBefore ?? null;
+  if (
+    invalidBefore !== null &&
+    (!Number.isSafeInteger(invalidBefore) || invalidBefore < 0 || invalidBefore >= expected.ttl)
+  ) {
+    return fail(
+      'INVALID_EXPECTATION',
+      'expected.invalidBefore must be a non-negative integer below expected.ttl',
+    );
+  }
   const pp = expected.protocolParams;
 
   const bytes = hexToBytes(txHex);
@@ -203,6 +216,7 @@ export function assertDepositTxShape(
 
   // Body keys present and absent.
   const required = [0, 1, 2, 3, 7, 14];
+  if (invalidBefore !== null) required.push(8);
   if (req.treasuryDonation > 0n) required.push(22);
   for (const key of body.keys()) {
     if (!required.includes(key)) add('BODY_KEY_UNEXPECTED', `Body key ${key} must be absent`);
@@ -315,8 +329,17 @@ export function assertDepositTxShape(
   if (ttlNode?.kind !== 'uint' || ttlNode.value !== BigInt(expected.ttl)) {
     add('TTL_MISMATCH', `The validity end is not ${expected.ttl}`);
   }
+  // A missing start is already BODY_KEY_MISSING, and an unexpected one BODY_KEY_UNEXPECTED.
+  const startNode = body.get(8);
+  if (
+    invalidBefore !== null &&
+    startNode &&
+    (startNode.kind !== 'uint' || startNode.value !== BigInt(invalidBefore))
+  ) {
+    add('VALIDITY_START_MISMATCH', `The validity start is not ${invalidBefore}`);
+  }
 
-  // The message, always present, ending in the salted hash line.
+  // The message, always present, its last line exactly the deposit code.
   const auxHashNode = body.get(7);
   const aux = parts.auxiliaryData;
   const lines = aux ? messageOf(parts.root.items[3]) : null;
@@ -325,12 +348,12 @@ export function assertDepositTxShape(
     add('AUXILIARY_DATA_MISMATCH', 'The label 674 message is missing or malformed');
   } else if (
     lines.length === 0 ||
-    !/^[0-9a-f]{64}$/.test(lines[lines.length - 1]) ||
+    lines[lines.length - 1] !== req.message.code ||
     lines.length !== want.length ||
     lines.some((line, i) => line !== want[i]) ||
     lines.some((line) => Buffer.byteLength(line, 'utf8') > DEPOSIT_MESSAGE_LINE_MAX_BYTES)
   ) {
-    add('AUXILIARY_DATA_MISMATCH', 'The message is not the required lines and salted hash');
+    add('AUXILIARY_DATA_MISMATCH', 'The message is not the required lines and code');
   }
   if (
     aux &&

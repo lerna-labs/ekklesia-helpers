@@ -239,6 +239,69 @@ describe('BlockfrostProvider chain state and submission', () => {
     });
   });
 
+  describe('fetchTxInfo', () => {
+    it('maps the slot of the block holding the transaction', async () => {
+      mockFetch.mockImplementation(async (url: string) =>
+        url.endsWith('/utxos')
+          ? json({ hash: HASH, inputs: [], outputs: [] })
+          : json({
+              hash: HASH,
+              block: 'c3'.repeat(32),
+              block_height: 5517440,
+              block_time: 1797012048,
+              slot: 141328848,
+              output_amount: [{ unit: 'lovelace', quantity: '1000000' }],
+              fees: '170000',
+              treasury_donation: '0',
+              deposit: '0',
+            }),
+      );
+      const info = await provider().fetchTxInfo(HASH);
+      expect(info).toMatchObject({ absolute_slot: 141328848, tx_timestamp: 1797012048 });
+    });
+  });
+
+  describe('fetchTxMetadata', () => {
+    it('maps the list by label, {} for none, and null when Blockfrost does not know the transaction', async () => {
+      mockFetch.mockResolvedValueOnce(
+        json([
+          { label: '674', json_metadata: { msg: ['hello'] } },
+          { label: '1', json_metadata: null },
+        ]),
+      );
+      expect(await provider().fetchTxMetadata(HASH.toUpperCase())).toEqual({
+        txHash: HASH,
+        metadata: { '674': { msg: ['hello'] }, '1': null },
+      });
+      expect(mockFetch.mock.calls[0][0]).toBe(
+        `https://cardano-preprod.blockfrost.io/api/v0/txs/${HASH}/metadata`,
+      );
+      mockFetch.mockResolvedValueOnce(json([]));
+      expect(await provider().fetchTxMetadata(HASH)).toEqual({ txHash: HASH, metadata: {} });
+      mockFetch.mockResolvedValueOnce(json({ status_code: 404 }, 404));
+      expect(await provider().fetchTxMetadata(HASH)).toBeNull();
+    });
+
+    it.each([
+      ['an object instead of a list', json({ label: '674', json_metadata: {} })],
+      ['a row without a label', json([{ json_metadata: {} }])],
+      ['a label that is not a number', json([{ label: 'msg', json_metadata: {} }])],
+      ['a label with a leading zero', json([{ label: '0674', json_metadata: {} }])],
+      [
+        'a label listed twice',
+        json([
+          { label: '674', json_metadata: {} },
+          { label: '674', json_metadata: {} },
+        ]),
+      ],
+      ['a row that is not an object', json(['674'])],
+      ['HTTP 500', json('boom', 500)],
+    ])('reports %s as a ProviderError, never as no metadata', async (_name, response) => {
+      mockFetch.mockResolvedValue(response);
+      await expect(provider().fetchTxMetadata(HASH)).rejects.toBeInstanceOf(ProviderError);
+    });
+  });
+
   describe('submitTx', () => {
     it('posts the bytes as CBOR and reports the accepted id', async () => {
       mockFetch.mockResolvedValueOnce(json(HASH));

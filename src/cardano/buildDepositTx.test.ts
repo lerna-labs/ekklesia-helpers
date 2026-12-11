@@ -16,9 +16,8 @@ import cbor from 'cbor';
 import { describe, expect, it } from 'vitest';
 
 import {
+  CODE,
   PARAMS,
-  BINDING_ID,
-  SALT,
   TIP_SLOT,
   asset,
   baseAddress,
@@ -52,6 +51,9 @@ import { ledgerMinFee } from './txBytes.js';
 
 const { blake2b } = blake;
 
+/** A vote's window around the tip, ending before the tip's own 1800-slot validity. */
+const WINDOW = { invalidBefore: TIP_SLOT - 86_400, invalidHereafter: TIP_SLOT + 900 };
+
 /** A donation with one text line, paid from two inputs under two payment keys. */
 const DONATION_CANDIDATES: ChainUtxo[] = [
   utxo({ txHash: txHashOf(0xa1), index: 0, lovelace: 600_000_000n }),
@@ -67,7 +69,7 @@ const DONATION_CANDIDATES: ChainUtxo[] = [
 const PAYMENT_REQUIREMENT = requirement({
   treasuryDonation: 0n,
   payment: { address: depositAddress, amount: 100_000_000n },
-  message: { lines: [], bindingId: BINDING_ID, salt: SALT },
+  message: { lines: [], code: CODE },
 });
 const PAYMENT_CANDIDATES: ChainUtxo[] = [
   utxo({
@@ -79,30 +81,30 @@ const PAYMENT_CANDIDATES: ChainUtxo[] = [
 ];
 
 const GOLDEN_DONATION = {
-  txId: '16a2591b2fd62fdb230efef14e51a8baaf7e1052e09a8b87d2fbe5ffc5220dab',
+  txId: 'a70d5b226dc401ce483cf14a584e0801cafad552b6f37af519aee0f3d06a2ce1',
   txHex:
-    '84a70082825820a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a100825820b2' +
+    '84a80082825820a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a100825820b2' +
     'b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b201018182583900b89520cd956f' +
     '7b0adbba16df0d26bd015a427955e3bf8faae069118d008b47844d92812fc30d1f0ac9b6fbf38778ccba9db8' +
-    '312ad90790791a11debf5b021a0002e3a5031a086c88d807582010f1fb20fc85c34b2866811dc168942b14a0' +
-    '61845255a42c4576256e0ba8d19f0e82581c008b47844d92812fc30d1f0ac9b6fbf38778ccba9db8312ad907' +
-    '9079581c8a95c8ed588306ea88860b54eb0c65e77dfab999789cc5e6ca008799161a3b9aca00a0f5a11902a2' +
-    'a1636d736782781d496e74657273656374204275646765742032303237206465706f73697478403530333532' +
-    '3738393462643964356363393264386664663064393532383466333130356433343038303831313866373835' +
-    '383961313362383233663930323230',
+    '312ad90790791a11debe53021a0002e4ad031a086c85540758203feeba5661825e3c6b56d66166773c8ecf03' +
+    '0af0a9051a6a6d88826b3907539b081a086b30500e82581c008b47844d92812fc30d1f0ac9b6fbf38778ccba' +
+    '9db8312ad9079079581c8a95c8ed588306ea88860b54eb0c65e77dfab999789cc5e6ca008799161a3b9aca00' +
+    'a0f5a11902a2a1636d736782781d496e74657273656374204275646765742032303237206465706f73697478' +
+    '4063346165336265326231656361616137353961316661613336323633623734373964343733623363363135' +
+    '646433353638393435333563313939353831336636',
 };
 const GOLDEN_PAYMENT = {
-  txId: 'b39b37b85eb2c39c181dc2179f98c2c1fa4e160452182e2d9772d08e9d8789a2',
+  txId: '0806fd09b75c6059d6c033f55979339eb2ab7ed347a75b9af78671573e646fba',
   txHex:
     '84a60081825820c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c30201828258' +
     '1d60fd5939fb5601e5b41eee666dba14c0a7d151d4cd9b0e16691ce3a9a41a05f5e100825839000d6a577e94' +
     '41ad8ed9663931906e4d43ece8f82c712b1d0235affb06008b47844d92812fc30d1f0ac9b6fbf38778ccba9d' +
     'b8312ad9079079821a02f81d2fa1581cabababababababababababababababababababababababababababab' +
-    'a2400745746f6b656e05021a0002d351031a086c88d807582013a3317094b809cb5538d7b5adfdd1f12f0170' +
-    'a515a7c1ad31979d0ffd416daf0e82581c008b47844d92812fc30d1f0ac9b6fbf38778ccba9db8312ad90790' +
+    'a2400745746f6b656e05021a0002d351031a086c88d80758204f1d6707a3fd10ff6fc2ff3014b114adb75835' +
+    '76283441f80bda4e2cbd2e30a20e82581c008b47844d92812fc30d1f0ac9b6fbf38778ccba9db8312ad90790' +
     '79581c8a95c8ed588306ea88860b54eb0c65e77dfab999789cc5e6ca008799a0f5a11902a2a1636d73678178' +
-    '4035303335323738393462643964356363393264386664663064393532383466333130356433343038303831' +
-    '313866373835383961313362383233663930323230',
+    '4063346165336265326231656361616137353961316661613336323633623734373964343733623363363135' +
+    '646433353638393435333563313939353831336636',
 };
 
 function build(overrides: Partial<BuildDepositTxParams> = {}): ReturnType<typeof buildDepositTx> {
@@ -150,7 +152,13 @@ function signAndAssemble(
   walletKeys = [paymentKey, secondPaymentKey, stakeKey],
 ): string {
   const result = assembleDepositTx({
-    expected: { requirement: req, inputs: tx.inputs, ttl: tx.ttl, protocolParams: PARAMS },
+    expected: {
+      requirement: req,
+      inputs: tx.inputs,
+      ttl: tx.ttl,
+      invalidBefore: tx.invalidBefore,
+      protocolParams: PARAMS,
+    },
     bodyHex: tx.bodyHex,
     auxiliaryDataHex: tx.auxiliaryDataHex,
     walletWitness: walletWitnessSet(walletKeys, tx.txId),
@@ -161,42 +169,120 @@ function signAndAssemble(
 }
 
 describe('buildDepositTx golden vectors', () => {
-  it('builds a donation with a text line to the same bytes every time', () => {
-    const tx = built();
+  it('builds a donation with a text line, in a window, to the same bytes every time', () => {
+    const tx = built(WINDOW);
     expect(tx.txId).toBe(GOLDEN_DONATION.txId);
     expect(tx.txHex).toBe(GOLDEN_DONATION.txHex);
     expect(tx.witnessCount).toBe(4);
-    expect(tx.ttl).toBe(TIP_SLOT + 1_800);
+    expect(tx.invalidBefore).toBe(WINDOW.invalidBefore);
+    expect(tx.ttl).toBe(WINDOW.invalidHereafter);
   });
 
-  it('builds a payment with no text lines to the same bytes every time', () => {
+  it('builds a payment with no text lines and no window to the same bytes every time', () => {
     const tx = built({ requirement: PAYMENT_REQUIREMENT, candidates: PAYMENT_CANDIDATES });
     expect(tx.txId).toBe(GOLDEN_PAYMENT.txId);
     expect(tx.txHex).toBe(GOLDEN_PAYMENT.txHex);
     expect(tx.witnessCount).toBe(3);
+    expect(tx.invalidBefore).toBeNull();
+    expect(tx.ttl).toBe(TIP_SLOT + 1_800);
+  });
+});
+
+describe('buildDepositTx window', () => {
+  const ib = 141_300_000;
+  const ih = 141_400_000;
+
+  function inWindow(tipSlot: number, window: Partial<BuildDepositTxParams>): DepositTxRecord {
+    const tx = built({ tipSlot, ...window });
+    const [body] = decode(tx.txHex) as [Map<number, unknown>];
+    expect(body.get(3)).toBe(tx.ttl);
+    expect(body.get(8)).toBe(tx.invalidBefore ?? undefined);
+    expect(
+      assertDepositTxShape(tx.txHex, {
+        requirement: requirement(),
+        inputs: tx.inputs,
+        ttl: tx.ttl,
+        invalidBefore: tx.invalidBefore,
+        protocolParams: PARAMS,
+      }),
+    ).toMatchObject({ ok: true });
+    return tx;
+  }
+
+  it('builds with the tip at the window start', () => {
+    const tx = inWindow(ib, { invalidBefore: ib, invalidHereafter: ih });
+    expect(tx.invalidBefore).toBe(ib);
+    expect(tx.ttl).toBe(ib + 1_800);
+  });
+
+  it('refuses with the tip one slot before the window start', () => {
+    expectRefusal({ tipSlot: ib - 1, invalidBefore: ib, invalidHereafter: ih }, 'OUTSIDE_WINDOW');
+  });
+
+  it('builds with the tip one slot before the window end, valid until the end', () => {
+    const tx = inWindow(ih - 1, { invalidBefore: ib, invalidHereafter: ih });
+    expect(tx.invalidBefore).toBe(ib);
+    expect(tx.ttl).toBe(ih);
+    // The window survives signing: the final transaction carries the same body.
+    const [body] = decode(signAndAssemble(tx, requirement())) as [Map<number, unknown>];
+    expect([body.get(8), body.get(3)]).toEqual([ib, ih]);
+  });
+
+  it('refuses with the tip at the window end', () => {
+    expectRefusal({ tipSlot: ih, invalidBefore: ib, invalidHereafter: ih }, 'OUTSIDE_WINDOW');
+  });
+
+  it('takes each bound on its own', () => {
+    const startOnly = inWindow(ib + 10, { invalidBefore: ib });
+    expect(startOnly.invalidBefore).toBe(ib);
+    expect(startOnly.ttl).toBe(ib + 10 + 1_800);
+    const endOnly = inWindow(ih - 10, { invalidHereafter: ih });
+    expect(endOnly.invalidBefore).toBeNull();
+    expect(endOnly.ttl).toBe(ih);
+    expectRefusal({ tipSlot: ib - 1, invalidBefore: ib }, 'OUTSIDE_WINDOW');
+    expectRefusal({ tipSlot: ih, invalidHereafter: ih }, 'OUTSIDE_WINDOW');
+  });
+
+  it('refuses an empty window wherever the tip is', () => {
+    for (const tipSlot of [ib - 1, ib, ib + 1]) {
+      expectRefusal({ tipSlot, invalidBefore: ib, invalidHereafter: ib }, 'OUTSIDE_WINDOW');
+    }
+  });
+
+  it('builds the same bytes with null bounds as with none', () => {
+    const none = built();
+    const nulls = built({ invalidBefore: null, invalidHereafter: null });
+    expect(nulls.txHex).toBe(none.txHex);
+    expect(nulls.invalidBefore).toBeNull();
   });
 });
 
 describe('buildDepositTx bytes, read by an independent decoder', () => {
   const cases = [
     {
-      name: 'donation with a text line',
+      name: 'donation with a text line, in a window',
       req: requirement(),
       candidates: DONATION_CANDIDATES,
-      keys: [0, 1, 2, 3, 7, 14, 22],
+      window: WINDOW,
+      keys: [0, 1, 2, 3, 7, 8, 14, 22],
       lines: ['Intersect Budget 2027 deposit'],
+      ttl: WINDOW.invalidHereafter,
+      start: WINDOW.invalidBefore,
     },
     {
-      name: 'payment with no text lines',
+      name: 'payment with no text lines and no window',
       req: PAYMENT_REQUIREMENT,
       candidates: PAYMENT_CANDIDATES,
+      window: {},
       keys: [0, 1, 2, 3, 7, 14],
       lines: [],
+      ttl: TIP_SLOT + 1_800,
+      start: undefined,
     },
   ];
 
-  it.each(cases)('$name', ({ req, candidates, keys, lines }) => {
-    const tx = built({ requirement: req, candidates });
+  it.each(cases)('$name', ({ req, candidates, window, keys, lines, ttl, start }) => {
+    const tx = built({ requirement: req, candidates, ...window });
     const root = decode(tx.txHex) as [Map<number, unknown>, Map<number, unknown>, boolean, unknown];
 
     expect(Array.isArray(root)).toBe(true);
@@ -245,8 +331,8 @@ describe('buildDepositTx bytes, read by an independent decoder', () => {
     const spent = tx.inputs.reduce((sum, u) => sum + u.lovelace, 0n);
     expect(spent).toBe(paid + fee + req.treasuryDonation);
 
-    expect(body.get(3)).toBe(TIP_SLOT + 1_800);
-    expect(body.has(8)).toBe(false);
+    expect(body.get(3)).toBe(ttl);
+    expect(body.get(8)).toBe(start);
 
     // Required signers: exactly the co-signer and the stake key.
     const signers = (body.get(14) as Buffer[]).map((b) => b.toString('hex')).sort();
@@ -255,7 +341,7 @@ describe('buildDepositTx bytes, read by an independent decoder', () => {
     if (req.treasuryDonation > 0n)
       expect(BigInt(body.get(22) as number)).toBe(req.treasuryDonation);
 
-    // The message: label 674, any text lines, then the salted hash; key 7 is its hash.
+    // The message: label 674, any text lines, then the code; key 7 is its hash.
     const auxHex = tx.auxiliaryDataHex;
     expect(tx.txHex.endsWith(auxHex)).toBe(true);
     expect((body.get(7) as Buffer).equals(blake256(Buffer.from(auxHex, 'hex')))).toBe(true);
@@ -263,11 +349,7 @@ describe('buildDepositTx bytes, read by an independent decoder', () => {
     expect([...metadata.keys()]).toEqual([674]);
     const msg = metadata.get(674) as Map<string, string[]>;
     expect([...msg.keys()]).toEqual(['msg']);
-    const hashLine = blake256(
-      Buffer.concat([Buffer.from(BINDING_ID, 'utf8'), Buffer.from(SALT, 'hex')]),
-    ).toString('hex');
-    expect(msg.get('msg')).toEqual([...lines, hashLine]);
-    expect(hashLine).toMatch(/^[0-9a-f]{64}$/);
+    expect(msg.get('msg')).toEqual([...lines, CODE]);
 
     // The body hash is the transaction id CSL computes from the same bytes.
     expect(FixedTransaction.from_hex(tx.txHex).transaction_hash().to_hex()).toBe(tx.txId);
@@ -276,6 +358,7 @@ describe('buildDepositTx bytes, read by an independent decoder', () => {
         requirement: req,
         inputs: tx.inputs,
         ttl: tx.ttl,
+        invalidBefore: tx.invalidBefore,
         protocolParams: PARAMS,
       }),
     ).toEqual({ ok: true, txId: tx.txId, fee: tx.fee });
@@ -510,11 +593,11 @@ describe('buildDepositTx shape', () => {
 
   it('accepts a 64-byte line of multibyte characters and refuses a 65-byte line', () => {
     const ok = requirement({
-      message: { lines: ['é'.repeat(32)], bindingId: BINDING_ID, salt: SALT },
+      message: { lines: ['é'.repeat(32)], code: CODE },
     });
     expect(build({ requirement: ok }).ok).toBe(true);
     const long = requirement({
-      message: { lines: ['a'.repeat(65)], bindingId: BINDING_ID, salt: SALT },
+      message: { lines: ['a'.repeat(65)], code: CODE },
     });
     expectRefusal({ requirement: long }, 'MESSAGE_LINE_TOO_LONG');
   });
@@ -579,23 +662,21 @@ describe('buildDepositTx shape', () => {
       'message lines that are not strings',
       {
         requirement: requirement({
-          message: { lines: [1 as unknown as string], bindingId: BINDING_ID, salt: SALT },
+          message: { lines: [1 as unknown as string], code: CODE },
         }),
       },
     ],
+    ['no code', { requirement: requirement({ message: { lines: [] } as never }) }],
     [
-      'an empty binding id',
-      { requirement: requirement({ message: { lines: [], bindingId: '', salt: SALT } }) },
+      'an uppercase code',
+      { requirement: requirement({ message: { lines: [], code: CODE.toUpperCase() } }) },
     ],
-    [
-      'a short salt',
-      {
-        requirement: requirement({ message: { lines: [], bindingId: BINDING_ID, salt: 'ab' } }),
-      },
-    ],
+    ['a short code', { requirement: requirement({ message: { lines: [], code: CODE.slice(2) } }) }],
     ['a bad fee parameter', { protocolParams: { ...PARAMS, minFeeA: 0n } }],
     ['a bad size parameter', { protocolParams: { ...PARAMS, maxTxSize: 1.5 } }],
     ['a negative tip', { tipSlot: -1 }],
+    ['a fractional window start', { invalidBefore: 1.5 }],
+    ['a negative window end', { invalidHereafter: -1 }],
     ['candidates that are not a list', { candidates: null as never }],
   ])('refuses %s as an invalid request', (_name, overrides) => {
     const result =

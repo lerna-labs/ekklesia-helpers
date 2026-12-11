@@ -44,19 +44,13 @@ export interface DepositPayment {
 
 /**
  * The CIP-20 message every deposit transaction carries. Its last line is always
- * the salted hash of {@link DepositMessage.bindingId}, so every co-signed
- * transaction is tied to one generated deposit.
+ * the deposit code, so every co-signed transaction counts for one vote.
  */
 export interface DepositMessage {
-  /** Text lines written before the hash line, each at most 64 bytes of UTF-8. May be empty. */
+  /** Text lines written before the code, each at most 64 bytes of UTF-8. May be empty. */
   lines: string[];
-  /**
-   * An identifier the caller supplies, treated as an opaque string. Only its
-   * salted hash is written.
-   */
-  bindingId: string;
-  /** 32 random bytes as hex, kept with the deposit so the hash can be checked later. */
-  salt: string;
+  /** The deposit code from {@link depositCode}: 64 lowercase hex characters. */
+  code: string;
 }
 
 /** What a deposit transaction must do, independent of which outputs pay for it. */
@@ -71,7 +65,7 @@ export interface DepositRequirement {
   treasuryDonation: bigint;
   /** An exact payment to an address, or `null` for none. */
   payment: DepositPayment | null;
-  /** The message; its salted hash line is always written. */
+  /** The message; its code is always the last line. */
   message: DepositMessage;
 }
 
@@ -86,8 +80,21 @@ export interface BuildDepositTxParams {
    * that the two can never both land. `null` or absent for none.
    */
   requiredInput?: string | null;
-  /** Slot of the provider's tip; validity ends {@link DEPOSIT_VALIDITY_SLOTS} later. */
+  /**
+   * Slot of the provider's tip. Validity ends {@link DEPOSIT_VALIDITY_SLOTS}
+   * later, or at `invalidHereafter` if that is sooner.
+   */
   tipSlot: number;
+  /**
+   * First slot of the vote's window. When given, the body's validity interval
+   * starts here (body key 8). `null` or absent for none.
+   */
+  invalidBefore?: number | null;
+  /**
+   * First slot after the vote's window. When given, validity ends here at the
+   * latest. `null` or absent for none.
+   */
+  invalidHereafter?: number | null;
   protocolParams: DepositProtocolParams;
 }
 
@@ -106,6 +113,8 @@ export interface DepositTxRecord {
   /** Distinct payment key hashes of the inputs; each must sign. */
   paymentKeyHashes: string[];
   fee: bigint;
+  /** First slot at which the transaction is valid, or `null` when the body sets none. */
+  invalidBefore: number | null;
   /** First slot at which the transaction is no longer valid. */
   ttl: number;
   /** The change output. */
@@ -130,6 +139,8 @@ export type BuildDepositTxErrorCode =
   | 'INSUFFICIENT_FUNDS'
   /** Covering the deposit would take more than {@link DEPOSIT_MAX_INPUTS} inputs. */
   | 'TOO_MANY_INPUTS'
+  /** The tip is outside the window, or the validity interval would be empty. */
+  | 'OUTSIDE_WINDOW'
   /** The change output would hold more value than one output may. */
   | 'CHANGE_VALUE_TOO_LARGE'
   /** The signed transaction would exceed the maximum transaction size. */
@@ -146,6 +157,8 @@ export interface DepositTxExpectation {
   inputs: readonly ChainUtxo[];
   /** The validity end stored at build time. */
   ttl: number;
+  /** The validity start stored at build time; `null` or absent when the body sets none. */
+  invalidBefore?: number | null;
   protocolParams: DepositProtocolParams;
 }
 
@@ -168,6 +181,7 @@ export interface DepositShapeViolation {
     | 'FEE_BELOW_MINIMUM'
     | 'FEE_ABOVE_CAP'
     | 'TTL_MISMATCH'
+    | 'VALIDITY_START_MISMATCH'
     | 'AUXILIARY_DATA_MISMATCH'
     | 'REQUIRED_SIGNERS_MISMATCH'
     | 'DONATION_MISMATCH'
@@ -254,26 +268,40 @@ export type AssembleDepositTxResult =
       violations: DepositShapeViolation[];
     };
 
+/** A UUID in its canonical form: lowercase hex in groups of 8, 4, 4, 4 and 12. */
+const CANONICAL_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
 /**
- * The salted hash written as the last message line: blake2b-256 of the UTF-8
- * identifier followed by the salt bytes.
+ * The deposit code of a vote: blake2b-256 over the UTF-8 bytes of the instance
+ * id followed by the UTF-8 bytes of the vote id, as lowercase hex. A deposit
+ * transaction carries it as the last line of its CIP-20 message.
  *
- * The identifier is opaque here. The salt keeps it from being recovered by
- * hashing likely candidates until the salt itself is published.
+ * One instance id and one vote id give one code. The instance id must be
+ * spelled in its canonical form, so two spellings of one id cannot give two
+ * codes.
  *
- * @param bindingId - The identifier the deposit is bound to.
- * @param salt - 32 bytes as hex.
+ * @param instanceId - The instance's UUID, canonical: 36 lowercase characters, 8-4-4-4-12.
+ * @param voteId - The vote's id as the API gives it; not empty.
  * @returns 64 lowercase hex characters.
- * @throws Error if `salt` is not 32 bytes of hex.
+ * @throws Error if `instanceId` is not a canonical UUID, or `voteId` is empty
+ *   or holds a lone surrogate, which has no UTF-8 form.
  *
  * @example
  * ```ts
- * const line = depositMessageHash('6650f1c2a9e4b1d2c3e4f5a6', salt);
+ * // The same as: printf '%s' "$INSTANCE_ID$VOTE_ID" | b2sum -l 256
+ * const code = depositCode('3f2b8c1e-7a4d-4e9b-9c2f-5d6e7a8b9c0d', '6650f1c2a9e4b1d2c3e4f5a6');
  * ```
  */
-export function depositMessageHash(bindingId: string, salt: string): string {
-  if (!isHexOfLength(salt, 32)) throw new Error('Salt must be 32 bytes of hex');
-  return blake2b256Hex(Buffer.concat([Buffer.from(bindingId, 'utf8'), Buffer.from(salt, 'hex')]));
+export function depositCode(instanceId: string, voteId: string): string {
+  if (typeof instanceId !== 'string' || !CANONICAL_UUID.test(instanceId)) {
+    throw new Error('instanceId must be a lowercase UUID in 8-4-4-4-12 form');
+  }
+  const vote = typeof voteId === 'string' ? Buffer.from(voteId, 'utf8') : null;
+  // A lone surrogate does not survive UTF-8, so two such ids could share a code.
+  if (!vote || vote.length === 0 || vote.toString('utf8') !== voteId) {
+    throw new Error('voteId must be a non-empty, well-formed string');
+  }
+  return blake2b256Hex(Buffer.concat([Buffer.from(instanceId, 'utf8'), vote]));
 }
 
 /**
@@ -309,9 +337,9 @@ export function depositFeeCap(
   return minFeeA * BigInt(maxTxSize) + minFeeB;
 }
 
-/** The message lines as written: the text lines, then the salted hash. */
+/** The message lines as written: the text lines, then the code. */
 export function messageLines(message: DepositMessage): string[] {
-  return [...message.lines, depositMessageHash(message.bindingId, message.salt)];
+  return [...message.lines, message.code];
 }
 
 /** Bech32 prefix of a Shelley payment address by network id (CIP-5). */
@@ -433,10 +461,9 @@ export function requirementProblem(
   if (!m || !Array.isArray(m.lines) || m.lines.some((line) => typeof line !== 'string')) {
     return invalid('message.lines must be a list of strings');
   }
-  if (typeof m.bindingId !== 'string' || m.bindingId.length === 0) {
-    return invalid('message.bindingId must be a non-empty string');
+  if (typeof m.code !== 'string' || !/^[0-9a-f]{64}$/.test(m.code)) {
+    return invalid('message.code must be 64 lowercase hex characters');
   }
-  if (!isHexOfLength(m.salt, 32)) return invalid('message.salt must be 32 bytes of hex');
   const long = m.lines.find(
     (line) => Buffer.byteLength(line, 'utf8') > DEPOSIT_MESSAGE_LINE_MAX_BYTES,
   );

@@ -16,6 +16,7 @@ import {
   type PoolStatus,
   type ProtocolParams,
   type ProviderSubmitResult,
+  type TxMetadata,
   type TxStatus,
 } from './provider.js';
 import type { CalidusKey, DrepInfo, TxInfo } from './cardanoApi.js';
@@ -318,6 +319,19 @@ export class KoiosProvider implements CardanoChainProvider {
       throw new ProviderError(this.name, 'POST /tx_status returned no usable row');
     }
     return { txHash: txHash.toLowerCase(), confirmations };
+  }
+
+  async fetchTxMetadata(txHash: string): Promise<TxMetadata | null> {
+    const hash = txHash.toLowerCase();
+    const rows = await this.post<unknown>('/tx_metadata', { _tx_hashes: [hash] });
+    // No row means Koios does not know the transaction; one row with null metadata means none.
+    if (Array.isArray(rows) && rows.length === 0) return null;
+    const r = Array.isArray(rows) && rows.length === 1 ? readRecord(rows[0]) : null;
+    const metadata = r && r.metadata !== null ? readRecord(r.metadata) : {};
+    if (!r || readHex(r.tx_hash, 32) !== hash || metadata === null) {
+      throw new ProviderError(this.name, 'POST /tx_metadata returned no usable row');
+    }
+    return { txHash: hash, metadata };
   }
 
   async submitTx(txHex: string): Promise<ProviderSubmitResult> {

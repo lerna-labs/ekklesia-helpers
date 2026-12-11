@@ -16,6 +16,7 @@ export {
   fetchChainTip,
   fetchProtocolParams,
   fetchTxStatus,
+  fetchTxMetadata,
   submitTransaction,
   type SubmitTxResult,
   type CalidusKey,
@@ -36,6 +37,7 @@ export {
   type ChainTip,
   type ProtocolParams,
   type TxStatus,
+  type TxMetadata,
   type ProviderSubmitResult,
   UnsupportedOperationError,
   ProviderError,
@@ -50,7 +52,7 @@ export {
   DEPOSIT_VALIDITY_SLOTS,
   DEPOSIT_MESSAGE_LABEL,
   DEPOSIT_MESSAGE_LINE_MAX_BYTES,
-  depositMessageHash,
+  depositCode,
   depositFeeCap,
   type DepositProtocolParams,
   type DepositPayment,
@@ -71,3 +73,4 @@ export {
 export { buildDepositTx } from './buildDepositTx.js';
 export { assertDepositTxShape } from './assertDepositTxShape.js';
 export { assembleDepositTx } from './assembleDepositTx.js';
+export { timeToSlot } from './slot.js';

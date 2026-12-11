@@ -108,6 +108,7 @@ interface BodyParts {
   inputs: ChainUtxo[];
   outputs: TransactionOutput[];
   fee: bigint;
+  invalidBefore: number | null;
   ttl: number;
   auxHash: string;
   requirement: DepositRequirement;
@@ -124,6 +125,8 @@ function encodeBody(parts: BodyParts): Buffer {
 
   const body = TransactionBody.new_tx_body(inputs, outputs, big(parts.fee));
   body.set_ttl(big(parts.ttl));
+  if (parts.invalidBefore !== null)
+    body.set_validity_start_interval_bignum(big(parts.invalidBefore));
   body.set_auxiliary_data_hash(AuxiliaryDataHash.from_hex(parts.auxHash));
   const signers = Ed25519KeyHashes.new();
   const { cosignerKeyHash, stakeKeyHash } = parts.requirement;
@@ -147,6 +150,7 @@ interface Fixed {
   payment: EncodedOutput | null;
   auxBytes: Buffer;
   auxHash: string;
+  invalidBefore: number | null;
   ttl: number;
 }
 
@@ -186,6 +190,7 @@ function attempt(selected: ChainUtxo[], params: BuildDepositTxParams, fixed: Fix
       inputs: selected,
       outputs: fixed.payment ? [fixed.payment.output, change.output] : [change.output],
       fee,
+      invalidBefore: fixed.invalidBefore,
       ttl: fixed.ttl,
       auxHash: fixed.auxHash,
       requirement,
@@ -227,6 +232,7 @@ function attempt(selected: ChainUtxo[], params: BuildDepositTxParams, fixed: Fix
         inputs: selected.map((utxo) => ({ ...utxo, assets: utxo.assets.map((a) => ({ ...a })) })),
         paymentKeyHashes,
         fee: chosenFee,
+        invalidBefore: fixed.invalidBefore,
         ttl: fixed.ttl,
         change: { address: selected[0].address, lovelace: trial.changeLovelace, assets },
         witnessCount,
@@ -263,16 +269,22 @@ function selectionOrder(a: ChainUtxo, b: ChainUtxo): number {
  *   per distinct input payment key plus the co-signer and the stake key. A
  *   transaction within the maximum size never pays more than
  *   {@link depositFeeCap}, the fee of a maximum-size transaction.
- * - Validity ends at `tipSlot + 1800`; there is no validity start.
+ * - Validity ends at `tipSlot + 1800`, or at `invalidHereafter` if that is
+ *   sooner. It starts at `invalidBefore` when that is given (body key 8);
+ *   otherwise there is no validity start. With either bound, the tip must be
+ *   inside the window: at or after `invalidBefore` and before
+ *   `invalidHereafter`.
  * - Required signers: exactly the co-signer key hash and the stake key hash.
  * - Donation: present only when above zero.
- * - Auxiliary data: always a CIP-20 message (label 674): the text lines, if
- *   any, then the 64 hex characters of {@link depositMessageHash}, with the
- *   auxiliary data hash in the body.
+ * - Auxiliary data: always a CIP-20 message (label 674, `{"msg": [lines]}`,
+ *   CIP-20 Specification): the text lines, if any, then the code from
+ *   {@link depositCode} as the last line, with the auxiliary data hash in the
+ *   body.
  * - No other body field, and a witness set of vkey witnesses only.
  *
  * @param params - The requirement, the resolved candidates, an optional
- *   required input, the tip slot and the protocol parameters.
+ *   required input, the tip slot, the vote's window in slots if it has one,
+ *   and the protocol parameters.
  * @returns The transaction as plain values, or a refusal with a stable code.
  *
  * @example
@@ -286,10 +298,12 @@ function selectionOrder(a: ChainUtxo, b: ChainUtxo): number {
  *     cosignerKeyHash,
  *     treasuryDonation: 1_000_000_000n,
  *     payment: null,
- *     message: { lines: ['Intersect Budget 2027 deposit'], bindingId, salt },
+ *     message: { lines: ['Intersect Budget 2027 deposit'], code: depositCode(instanceId, voteId) },
  *   },
  *   candidates: utxos,
  *   tipSlot: slot,
+ *   invalidBefore: timeToSlot(vote.opensAt, 'mainnet'),
+ *   invalidHereafter: timeToSlot(vote.closesAt, 'mainnet'),
  *   protocolParams: await fetchProtocolParams(),
  * });
  * if (!built.ok) throw new Error(built.code);
@@ -307,15 +321,36 @@ export function buildDepositTx(params: BuildDepositTxParams): BuildDepositTxResu
   if (!Array.isArray(params.candidates)) {
     return refuse('INVALID_REQUEST', 'candidates must be a list');
   }
-  const { requirement, protocolParams: pp } = params;
+  const invalidBefore = params.invalidBefore ?? null;
+  const invalidHereafter = params.invalidHereafter ?? null;
+  for (const [name, slot] of [
+    ['invalidBefore', invalidBefore],
+    ['invalidHereafter', invalidHereafter],
+  ] as const) {
+    if (slot !== null && (!Number.isSafeInteger(slot) || slot < 0)) {
+      return refuse('INVALID_REQUEST', `${name} must be a non-negative integer`);
+    }
+  }
+  const { requirement, protocolParams: pp, tipSlot } = params;
+  // A tip inside the window also keeps [invalidBefore, ttl) from being empty.
+  if (
+    (invalidBefore !== null && tipSlot < invalidBefore) ||
+    (invalidHereafter !== null && tipSlot >= invalidHereafter)
+  ) {
+    return refuse(
+      'OUTSIDE_WINDOW',
+      `The tip slot ${tipSlot} is outside the window [${invalidBefore ?? 'none'}, ${invalidHereafter ?? 'none'})`,
+    );
+  }
 
-  // Every co-signed transaction is tied to one deposit by the salted hash line.
+  // Every co-signed transaction carries the code that ties it to one vote.
   const auxBytes = encodeAuxiliaryData(messageLines(requirement.message));
   const fixed: Fixed = {
     payment: null,
     auxBytes,
     auxHash: blake2b256Hex(auxBytes),
-    ttl: params.tipSlot + DEPOSIT_VALIDITY_SLOTS,
+    invalidBefore,
+    ttl: Math.min(tipSlot + DEPOSIT_VALIDITY_SLOTS, invalidHereafter ?? Infinity),
   };
   if (requirement.payment) {
     const address = paymentAddressBytes(requirement.payment.address, requirement.networkId);

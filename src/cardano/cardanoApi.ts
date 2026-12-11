@@ -16,6 +16,7 @@ import type {
   PoolMetadata,
   ProtocolParams,
   ProviderSubmitResult,
+  TxMetadata,
   TxStatus,
 } from './provider.js';
 import { parseUtxoRef, withFallback } from './provider.js';
@@ -57,6 +58,8 @@ export interface TxInfo {
   block_hash: string;
   block_height: number;
   epoch_no: number;
+  /** Slot of the block holding the transaction, when the provider gives it. */
+  absolute_slot?: number;
   tx_timestamp: number;
   total_output: string;
   fee: string;
@@ -707,6 +710,30 @@ export async function fetchTxStatus(txHash: string): Promise<TxStatus> {
   }
   const { primary, secondary } = getProviders();
   return withFallback(primary, secondary, (p) => p.fetchTxStatus(txHash.toLowerCase()));
+}
+
+/**
+ * Fetches a transaction's metadata, by label, as the provider renders it in
+ * JSON.
+ *
+ * @param txHash - Transaction id as 64 hex characters.
+ * @returns The metadata, with `metadata` equal to `{}` when the transaction
+ *   carries none, or `null` when the provider does not know the transaction.
+ * @throws {@link ProviderError} if no provider could answer.
+ * @throws Error if `txHash` is not 64 hex characters.
+ *
+ * @example
+ * ```ts
+ * const found = await fetchTxMetadata(txId);
+ * const message = found?.metadata['674'];
+ * ```
+ */
+export async function fetchTxMetadata(txHash: string): Promise<TxMetadata | null> {
+  if (typeof txHash !== 'string' || !/^[0-9a-fA-F]{64}$/.test(txHash)) {
+    throw new Error('Not a transaction hash');
+  }
+  const { primary, secondary } = getProviders();
+  return withFallback(primary, secondary, (p) => p.fetchTxMetadata(txHash.toLowerCase()));
 }
 
 /** The result of {@link submitTransaction}. */

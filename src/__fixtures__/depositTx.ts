@@ -85,8 +85,10 @@ export const PARAMS: DepositProtocolParams = {
 };
 
 export const TIP_SLOT = 141_328_848;
-export const BINDING_ID = '6650f1c2a9e4b1d2c3e4f5a6';
-export const SALT = '5a'.repeat(32);
+export const INSTANCE_ID = '3f2b8c1e-7a4d-4e9b-9c2f-5d6e7a8b9c0d';
+export const VOTE_ID = '6650f1c2a9e4b1d2c3e4f5a6';
+/** `printf '%s' "$INSTANCE_ID$VOTE_ID" | b2sum -l 256`, computed outside this library. */
+export const CODE = 'c4ae3be2b1ecaaa759a1faa36263b7479d473b3c615dd356894535c1995813f6';
 export const POLICY = 'ab'.repeat(28);
 
 /** A transaction id whose bytes are all `byte`. */
@@ -120,7 +122,7 @@ export function requirement(overrides: Partial<DepositRequirement> = {}): Deposi
     cosignerKeyHash: keyHash(cosignerKey),
     treasuryDonation: 1_000_000_000n,
     payment: null,
-    message: { lines: ['Intersect Budget 2027 deposit'], bindingId: BINDING_ID, salt: SALT },
+    message: { lines: ['Intersect Budget 2027 deposit'], code: CODE },
     ...overrides,
   };
 }
@@ -145,6 +147,7 @@ export interface TxEdit {
   fee?: bigint;
   outputs?: TransactionOutput[];
   ttl?: number | null;
+  invalidBefore?: number | null;
   auxHash?: string | null;
   requiredSigners?: string[];
   donation?: bigint | null;
@@ -168,6 +171,13 @@ export function rebuildTx(txHex: string, edit: TxEdit): string {
   );
   const ttl = edit.ttl !== undefined ? edit.ttl : Number(old.ttl_bignum()?.to_str());
   if (ttl !== null) body.set_ttl(BigNum.from_str(String(ttl)));
+  const start =
+    edit.invalidBefore !== undefined
+      ? edit.invalidBefore
+      : old.validity_start_interval_bignum()?.to_str();
+  if (start !== null && start !== undefined) {
+    body.set_validity_start_interval_bignum(BigNum.from_str(String(start)));
+  }
   const auxHash = edit.auxHash !== undefined ? edit.auxHash : old.auxiliary_data_hash()?.to_hex();
   if (auxHash) body.set_auxiliary_data_hash(AuxiliaryDataHash.from_hex(auxHash));
   const signers = Ed25519KeyHashes.new();

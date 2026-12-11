@@ -229,6 +229,43 @@ describe('KoiosProvider chain state and submission', () => {
     });
   });
 
+  describe('fetchTxMetadata', () => {
+    it('maps the metadata by label, {} for none, and null when Koios does not know the transaction', async () => {
+      const metadata = { '674': { msg: ['hello'] }, '721': { a: 1 } };
+      mockFetch.mockResolvedValueOnce(json([{ tx_hash: HASH, metadata }]));
+      expect(await provider().fetchTxMetadata(HASH.toUpperCase())).toEqual({
+        txHash: HASH,
+        metadata,
+      });
+      const [url, init] = mockFetch.mock.calls[0] as [string, RequestInit];
+      expect(url).toBe('https://preprod.koios.rest/api/v1/tx_metadata');
+      expect(JSON.parse(init.body as string)).toEqual({ _tx_hashes: [HASH] });
+
+      mockFetch.mockResolvedValueOnce(json([{ tx_hash: HASH, metadata: null }]));
+      expect(await provider().fetchTxMetadata(HASH)).toEqual({ txHash: HASH, metadata: {} });
+      mockFetch.mockResolvedValueOnce(json([]));
+      expect(await provider().fetchTxMetadata(HASH)).toBeNull();
+    });
+
+    it.each([
+      [
+        'two rows',
+        json([
+          { tx_hash: HASH, metadata: null },
+          { tx_hash: HASH, metadata: null },
+        ]),
+      ],
+      ['another hash', json([{ tx_hash: 'b2'.repeat(32), metadata: null }])],
+      ['metadata that is a list', json([{ tx_hash: HASH, metadata: [] }])],
+      ['metadata that is a string', json([{ tx_hash: HASH, metadata: '674' }])],
+      ['a null answer', json(null)],
+      ['HTTP 500', json('error', 500)],
+    ])('reports %s as a ProviderError, never as no metadata', async (_name, response) => {
+      mockFetch.mockResolvedValue(response);
+      await expect(provider().fetchTxMetadata(HASH)).rejects.toBeInstanceOf(ProviderError);
+    });
+  });
+
   describe('submitTx', () => {
     it('posts the bytes as CBOR and reports the accepted id', async () => {
       mockFetch.mockResolvedValueOnce(json(HASH, 202));

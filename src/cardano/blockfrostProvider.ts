@@ -19,6 +19,7 @@ import {
   type PoolStatus,
   type ProtocolParams,
   type ProviderSubmitResult,
+  type TxMetadata,
   type TxStatus,
 } from './provider.js';
 import type { CalidusKey, DrepInfo, TxIO, TxInfo } from './cardanoApi.js';
@@ -91,6 +92,7 @@ interface BfTxContent {
   block: string;
   block_height: number;
   block_time: number;
+  slot: number;
   fees: string;
   deposit: string;
   treasury_donation: string;
@@ -260,6 +262,7 @@ export class BlockfrostProvider implements CardanoChainProvider {
       block_hash: tx.block,
       block_height: tx.block_height,
       epoch_no: 0, // Not available from Blockfrost /txs endpoint
+      absolute_slot: tx.slot,
       tx_timestamp: tx.block_time,
       total_output: lovelaceOutput,
       fee: tx.fees,
@@ -452,6 +455,24 @@ export class BlockfrostProvider implements CardanoChainProvider {
     }
     // Counted as Koios counts it: blocks made after the one holding the transaction.
     return { txHash: hash, confirmations: blockHeight - txHeight };
+  }
+
+  async fetchTxMetadata(txHash: string): Promise<TxMetadata | null> {
+    const hash = txHash.toLowerCase();
+    // 404 means Blockfrost does not know the transaction; an empty list means no metadata.
+    const rows = await this.get<unknown>(`/txs/${hash}/metadata`);
+    if (rows === null) return null;
+    const unusable = (): ProviderError =>
+      new ProviderError(this.name, `GET /txs/${hash}/metadata returned no usable list`);
+    if (!Array.isArray(rows)) throw unusable();
+    const metadata: Record<string, unknown> = {};
+    for (const row of rows) {
+      const r = readRecord(row);
+      const label = r && typeof r.label === 'string' ? r.label : '';
+      if (!/^(0|[1-9][0-9]*)$/.test(label) || Object.hasOwn(metadata, label)) throw unusable();
+      metadata[label] = r?.json_metadata ?? null;
+    }
+    return { txHash: hash, metadata };
   }
 
   async submitTx(txHex: string): Promise<ProviderSubmitResult> {

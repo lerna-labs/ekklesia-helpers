@@ -4,6 +4,7 @@ import { proposerAddress } from '../__fixtures__/depositTx.js';
 import {
   fetchChainTip,
   fetchProtocolParams,
+  fetchTxMetadata,
   fetchTxStatus,
   fetchUtxosByRef,
   resetProviders,
@@ -152,6 +153,26 @@ describe('cardanoApi chain state and submission', () => {
     it('throws a ProviderError when the provider fails, never null confirmations', async () => {
       mockFetch.mockResolvedValue(json('down', 500));
       await expect(fetchTxStatus(HASH)).rejects.toBeInstanceOf(ProviderError);
+    });
+  });
+
+  describe('fetchTxMetadata', () => {
+    it('reports the metadata, and null when the provider does not know the transaction', async () => {
+      const metadata = { '674': { msg: ['hello'] } };
+      mockFetch.mockResolvedValueOnce(json([{ tx_hash: HASH, metadata }]));
+      expect(await fetchTxMetadata(HASH.toUpperCase())).toEqual({ txHash: HASH, metadata });
+      mockFetch.mockResolvedValueOnce(json([]));
+      expect(await fetchTxMetadata(HASH)).toBeNull();
+    });
+
+    it('refuses a value that is not a transaction hash before asking', async () => {
+      await expect(fetchTxMetadata('abc')).rejects.toThrow('Not a transaction hash');
+      expect(mockFetch).not.toHaveBeenCalled();
+    });
+
+    it('throws a ProviderError when the provider fails, never null', async () => {
+      mockFetch.mockResolvedValue(json('down', 500));
+      await expect(fetchTxMetadata(HASH)).rejects.toBeInstanceOf(ProviderError);
     });
   });
 

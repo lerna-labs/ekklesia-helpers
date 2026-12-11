@@ -4,7 +4,9 @@
  * specified stake key contributed to the transaction inputs.
  */
 
-import { fetchTxInfo, fetchTxStatus } from './cardanoApi.js';
+import { fetchTxInfo, fetchTxMetadata, fetchTxStatus } from './cardanoApi.js';
+import { readRecord } from './chainParse.js';
+import { DEPOSIT_MESSAGE_LABEL } from './depositTx.js';
 import { ProviderError } from './provider.js';
 
 const regExpHex = /^[0-9a-fA-F]+$/;
@@ -23,11 +25,22 @@ export interface DepositOptions {
    */
   minConfirmations?: number;
   /**
-   * Earliest block time the transaction may have, as a `Date`. A transaction
-   * whose block time equals it passes; an earlier one is refused with code
-   * `TOO_EARLY`. Block times are whole seconds. Unset skips the time check.
+   * First slot of the window: a transaction in a block at a lower slot is
+   * refused with code `TOO_EARLY`. Unset skips this bound.
    */
-  notBefore?: Date;
+  invalidBefore?: number;
+  /**
+   * First slot after the window: a transaction in a block at this slot or a
+   * higher one is refused with code `TOO_LATE`. Unset skips this bound.
+   */
+  invalidHereafter?: number;
+  /**
+   * The deposit code from `depositCode`. The transaction must carry metadata
+   * label 674 whose `msg` is an array of strings ending in exactly this code;
+   * anything else is refused with code `DEPOSIT_CODE_MISMATCH`. Unset skips
+   * the check.
+   */
+  depositCode?: string;
 }
 
 /** Error result from {@link verifyDeposit}. */
@@ -35,27 +48,39 @@ export interface DepositError {
   error: string;
   /**
    * A stable code for the refusals a caller may need to tell apart:
-   * `TOO_EARLY` when the block time is before `notBefore`, and
-   * `TOO_FEW_CONFIRMATIONS` when the depth is below `minConfirmations`.
-   * Absent for every other refusal.
+   * `TOO_EARLY` when the block's slot is below `invalidBefore`, `TOO_LATE`
+   * when it is at or above `invalidHereafter`, `DEPOSIT_CODE_MISMATCH` when
+   * the message does not end in `depositCode`, and `TOO_FEW_CONFIRMATIONS`
+   * when the depth is below `minConfirmations`. Absent for every other
+   * refusal.
    */
-  code?: 'TOO_EARLY' | 'TOO_FEW_CONFIRMATIONS';
+  code?: 'TOO_EARLY' | 'TOO_LATE' | 'DEPOSIT_CODE_MISMATCH' | 'TOO_FEW_CONFIRMATIONS';
 }
 
 /**
  * Verify that a transaction meets deposit/donation requirements
  * and that a specific stake key contributed to it.
  *
+ * The window is checked on the slot of the block holding the transaction, as
+ * the ledger checks a validity interval: it passes when
+ * `invalidBefore <= slot < invalidHereafter`.
+ *
+ * The code check follows CIP-20 (Specification, and Handling ill-formed 674
+ * metadata): label 674 holds a map whose `msg` key is an array of strings,
+ * and other keys in that map are ignored.
+ *
  * @param txHash - Transaction hash (hex).
  * @param stakeAddr - Stake address to verify as contributor (bech32).
  * @param options - Deposit or treasury donation requirements, and optionally
- *   the minimum depth the transaction must have reached and the earliest block
- *   time it may have.
+ *   a window in slots, a deposit code the message must end in, and the minimum
+ *   depth the transaction must have reached.
  * @returns `true` if all checks pass, or an object with an `error` message
  *   describing which requirement the transaction failed.
- * @throws {@link ProviderError} if the chain data cannot be fetched, or, when
- *   `notBefore` is set, if the transaction data carries no block time. A returned
- *   `error` therefore always means the transaction genuinely failed a check,
+ * @throws {@link ProviderError} if the chain data cannot be fetched, if a
+ *   window bound is set and the transaction data carries no slot, or if
+ *   `depositCode` is set and the provider cannot say what metadata the
+ *   transaction carries. A returned `error` therefore always means the
+ *   transaction genuinely failed a check,
  *   never that we were unable to look it up — an outage must not read as a
  *   rejected deposit.
  *
@@ -63,8 +88,10 @@ export interface DepositError {
  * ```ts
  * const result = await verifyDeposit(txHash, stakeAddr, {
  *   treasuryDonation: 1_000_000,
+ *   invalidBefore: timeToSlot(vote.opensAt, 'mainnet'),
+ *   invalidHereafter: timeToSlot(vote.closesAt, 'mainnet'),
+ *   depositCode: depositCode(instanceId, voteId),
  *   minConfirmations: 10,
- *   notBefore: vote.submissionStartDate,
  * });
  * if (result !== true) console.error(result.error);
  * ```
@@ -82,18 +109,33 @@ export async function verifyDeposit(
     return { error: 'Stake address is missing' };
   }
 
-  const { treasuryDonation, depositAddress, depositAmount, minConfirmations, notBefore } = options;
-  if (
-    minConfirmations !== undefined &&
-    (!Number.isSafeInteger(minConfirmations) || minConfirmations < 0)
-  ) {
-    return { error: 'minConfirmations must be a non-negative integer' };
+  const {
+    treasuryDonation,
+    depositAddress,
+    depositAmount,
+    minConfirmations,
+    invalidBefore,
+    invalidHereafter,
+    depositCode,
+  } = options;
+  for (const [name, value] of [
+    ['minConfirmations', minConfirmations],
+    ['invalidBefore', invalidBefore],
+    ['invalidHereafter', invalidHereafter],
+  ] as const) {
+    if (value !== undefined && (!Number.isSafeInteger(value) || value < 0)) {
+      return { error: `${name} must be a non-negative integer` };
+    }
   }
   if (
-    notBefore !== undefined &&
-    !(notBefore instanceof Date && !Number.isNaN(notBefore.getTime()))
+    invalidBefore !== undefined &&
+    invalidHereafter !== undefined &&
+    invalidBefore >= invalidHereafter
   ) {
-    return { error: 'notBefore must be a valid Date' };
+    return { error: 'invalidBefore must be below invalidHereafter' };
+  }
+  if (depositCode !== undefined && !/^[0-9a-f]{64}$/.test(depositCode)) {
+    return { error: 'depositCode must be 64 lowercase hex characters' };
   }
   const hasTreasuryCheck = treasuryDonation != null;
   const hasDepositCheck = depositAddress != null || depositAmount != null;
@@ -149,16 +191,41 @@ export async function verifyDeposit(
     }
   }
 
-  if (notBefore !== undefined) {
-    const blockTime = tx.tx_timestamp;
-    // Without a block time there is no answer to the check: never pass, never refuse.
-    if (!Number.isSafeInteger(blockTime) || blockTime < 0) {
-      throw new ProviderError('Cardano provider', `Transaction ${txHash} has no block time`);
+  if (invalidBefore !== undefined || invalidHereafter !== undefined) {
+    const slot = tx.absolute_slot;
+    // Without a slot there is no answer to the check: never pass, never refuse.
+    if (slot === undefined || !Number.isSafeInteger(slot) || slot < 0) {
+      throw new ProviderError('Cardano provider', `Transaction ${txHash} has no slot`);
     }
-    if (blockTime * 1000 < notBefore.getTime()) {
+    if (invalidBefore !== undefined && slot < invalidBefore) {
       return {
-        error: `Transaction block time ${new Date(blockTime * 1000).toISOString()} is before ${notBefore.toISOString()}`,
+        error: `Transaction is in slot ${slot}, before slot ${invalidBefore}`,
         code: 'TOO_EARLY',
+      };
+    }
+    if (invalidHereafter !== undefined && slot >= invalidHereafter) {
+      return {
+        error: `Transaction is in slot ${slot}, at or after slot ${invalidHereafter}`,
+        code: 'TOO_LATE',
+      };
+    }
+  }
+
+  if (depositCode !== undefined) {
+    const found = await fetchTxMetadata(txHash);
+    // A provider that does not know the transaction it just found gives no answer.
+    if (!found) {
+      throw new ProviderError('Cardano provider', `Transaction ${txHash} has no metadata answer`);
+    }
+    const msg = readRecord(found.metadata[String(DEPOSIT_MESSAGE_LABEL)])?.msg;
+    if (
+      !Array.isArray(msg) ||
+      !msg.every((line) => typeof line === 'string') ||
+      msg[msg.length - 1] !== depositCode
+    ) {
+      return {
+        error: `Transaction message does not end in the deposit code ${depositCode}`,
+        code: 'DEPOSIT_CODE_MISMATCH',
       };
     }
   }

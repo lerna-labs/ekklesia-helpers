@@ -111,6 +111,17 @@ export interface TxStatus {
   confirmations: number | null;
 }
 
+/** A transaction's metadata as the provider gives it in JSON. */
+export interface TxMetadata {
+  txHash: string;
+  /**
+   * The metadata by label, keyed by the label in decimal. `{}` means the
+   * transaction carries none. Each value is the provider's JSON rendering of
+   * that label's metadata, or `null` when it gave none.
+   */
+  metadata: Record<string, unknown>;
+}
+
 /** What a provider made of a submission it answered. */
 export type ProviderSubmitResult =
   | { outcome: 'accepted'; txId: string }
@@ -364,6 +375,12 @@ export interface CardanoChainProvider extends CardanoProvider {
 
   /** Fetch how many blocks deep a transaction is. */
   fetchTxStatus(txHash: string): Promise<TxStatus>;
+
+  /**
+   * Fetch a transaction's metadata. `null` when the provider does not know the
+   * transaction; a provider failure throws.
+   */
+  fetchTxMetadata(txHash: string): Promise<TxMetadata | null>;
 
   /**
    * Submit a serialized transaction given as hex. Resolves with what the
