@@ -150,7 +150,7 @@ export function assembleDepositTx(params: AssembleDepositTxParams): AssembleDepo
   if (!shape.ok) {
     return refuse(
       'SHAPE_INVALID',
-      'The stored transaction fails the deposit shape',
+      'The stored transaction fails the required shape',
       [],
       shape.violations,
     );
