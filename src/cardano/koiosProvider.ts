@@ -4,14 +4,30 @@
  * @module cardano/koiosProvider
  */
 
-import type { CardanoProvider } from './provider.js';
+import type { CardanoChainProvider } from './provider.js';
 import {
   ProviderError,
+  classifySubmitRefusal,
   errorFromResponse,
+  type ChainAsset,
+  type ChainTip,
+  type ChainUtxo,
   type PoolMetadata,
   type PoolStatus,
+  type ProtocolParams,
+  type ProviderSubmitResult,
+  type TxMetadata,
+  type TxStatus,
 } from './provider.js';
 import type { CalidusKey, DrepInfo, TxInfo } from './cardanoApi.js';
+import {
+  readAnyHex,
+  readHex,
+  readPositive,
+  readRecord,
+  readSafeUint,
+  readUint,
+} from './chainParse.js';
 
 /** Configuration for the Koios provider. */
 export interface KoiosConfig {
@@ -53,6 +69,70 @@ interface KoiosPoolStatus {
   retiring_epoch: number | null;
 }
 
+/**
+ * References per `utxo_info` request. Koios caps a registered tier's request
+ * body at 5 KB, and one reference with its JSON quoting is about 72 bytes.
+ */
+const UTXO_REFS_PER_REQUEST = 50;
+
+/** Reads one `utxo_info` row requested with `_extended: true`, or `null` if malformed. */
+function koiosUtxo(row: unknown): ChainUtxo | null {
+  const r = readRecord(row);
+  if (!r) return null;
+  const txHash = readHex(r.tx_hash, 32);
+  const index = readSafeUint(r.tx_index);
+  const lovelace = readUint(r.value);
+  if (!txHash || index === null || lovelace === null) return null;
+  if (typeof r.address !== 'string' || typeof r.is_spent !== 'boolean') return null;
+  if (!Array.isArray(r.asset_list)) return null;
+
+  const assets: ChainAsset[] = [];
+  for (const entry of r.asset_list) {
+    const a = readRecord(entry);
+    const policyId = a ? readHex(a.policy_id, 28) : null;
+    const assetName = a ? readAnyHex(a.asset_name) : null;
+    const quantity = a ? readUint(a.quantity) : null;
+    if (!policyId || assetName === null || quantity === null) return null;
+    assets.push({ policyId, assetName, quantity });
+  }
+
+  const datumHash = r.datum_hash === null ? null : readHex(r.datum_hash, 32);
+  if (r.datum_hash !== null && !datumHash) return null;
+  const inline = r.inline_datum === null ? null : readRecord(r.inline_datum);
+  const inlineDatum = inline ? readAnyHex(inline.bytes) : null;
+  if (r.inline_datum !== null && !inlineDatum) return null;
+  const script = r.reference_script === null ? null : readRecord(r.reference_script);
+  const referenceScriptHash = script ? readHex(script.hash, 28) : null;
+  if (r.reference_script !== null && !referenceScriptHash) return null;
+
+  return {
+    txHash,
+    index,
+    address: r.address,
+    lovelace,
+    assets,
+    datumHash,
+    inlineDatum,
+    referenceScriptHash,
+    spent: r.is_spent,
+  };
+}
+
+/** Reads the `/tip` row, or `null` if malformed. */
+function koiosTip(row: unknown): ChainTip | null {
+  const r = readRecord(row);
+  if (!r) return null;
+  const hash = readHex(r.hash, 32);
+  const slot = readSafeUint(r.abs_slot);
+  const blockHeight = readSafeUint(r.block_height);
+  const epochNo = readSafeUint(r.epoch_no);
+  const time = readSafeUint(r.block_time);
+  if (!hash || slot === null || blockHeight === null || epochNo === null || time === null) {
+    return null;
+  }
+  return { hash, slot, blockHeight, epochNo, time };
+}
+
 /** Per-attempt timeout for a Koios/Handle.me HTTP call. */
 const REQUEST_TIMEOUT_MS = 10_000;
 
@@ -88,7 +168,7 @@ async function fetchWithRetry(url: string, init: RequestInit): Promise<Response>
 /**
  * Cardano data provider backed by the Koios REST API.
  */
-export class KoiosProvider implements CardanoProvider {
+export class KoiosProvider implements CardanoChainProvider {
   readonly name = 'Koios';
 
   constructor(private readonly config: KoiosConfig) {}
@@ -171,6 +251,123 @@ export class KoiosProvider implements CardanoProvider {
     }
 
     return this.fetchHandlesViaAssets(address);
+  }
+
+  async fetchUtxos(refs: string[]): Promise<ChainUtxo[]> {
+    const found: ChainUtxo[] = [];
+    for (let i = 0; i < refs.length; i += UTXO_REFS_PER_REQUEST) {
+      const rows = await this.post<unknown>('/utxo_info', {
+        _utxo_refs: refs.slice(i, i + UTXO_REFS_PER_REQUEST),
+        _extended: true,
+      });
+      if (!Array.isArray(rows)) {
+        throw new ProviderError(this.name, 'POST /utxo_info did not return a list');
+      }
+      for (const row of rows) {
+        const utxo = koiosUtxo(row);
+        if (!utxo) throw new ProviderError(this.name, 'POST /utxo_info returned a malformed row');
+        found.push(utxo);
+      }
+    }
+    return found;
+  }
+
+  async fetchTip(): Promise<ChainTip> {
+    const rows = await this.get<unknown>('/tip');
+    const tip = Array.isArray(rows) && rows.length === 1 ? koiosTip(rows[0]) : null;
+    if (!tip) throw new ProviderError(this.name, 'GET /tip returned no usable tip');
+    return tip;
+  }
+
+  async fetchProtocolParams(): Promise<ProtocolParams> {
+    const { epochNo } = await this.fetchTip();
+    const path =
+      `/epoch_params?_epoch_no=${epochNo}` +
+      '&select=epoch_no,min_fee_a,min_fee_b,max_tx_size,max_val_size,coins_per_utxo_size';
+    const rows = await this.get<unknown>(path);
+    const r = Array.isArray(rows) && rows.length === 1 ? readRecord(rows[0]) : null;
+    const minFeeA = r ? readPositive(r.min_fee_a) : null;
+    const minFeeB = r ? readPositive(r.min_fee_b) : null;
+    const coinsPerUtxoByte = r ? readPositive(r.coins_per_utxo_size) : null;
+    const maxTxSize = r ? readSafeUint(r.max_tx_size) : null;
+    const maxValueSize = r ? readSafeUint(r.max_val_size) : null;
+    if (
+      !r ||
+      readSafeUint(r.epoch_no) !== epochNo ||
+      !minFeeA ||
+      !minFeeB ||
+      !coinsPerUtxoByte ||
+      !maxTxSize ||
+      !maxValueSize
+    ) {
+      throw new ProviderError(this.name, `GET /epoch_params gave no usable row for ${epochNo}`);
+    }
+    return { epochNo, minFeeA, minFeeB, coinsPerUtxoByte, maxTxSize, maxValueSize };
+  }
+
+  async fetchTxStatus(txHash: string): Promise<TxStatus> {
+    const rows = await this.post<unknown>('/tx_status', { _tx_hashes: [txHash] });
+    // Koios answers one row per hash asked for; anything else is not an answer.
+    const r = Array.isArray(rows) && rows.length === 1 ? readRecord(rows[0]) : null;
+    const confirmations =
+      r && r.num_confirmations !== null ? readSafeUint(r.num_confirmations) : null;
+    if (
+      !r ||
+      readHex(r.tx_hash, 32) !== txHash.toLowerCase() ||
+      (r.num_confirmations !== null && confirmations === null)
+    ) {
+      throw new ProviderError(this.name, 'POST /tx_status returned no usable row');
+    }
+    return { txHash: txHash.toLowerCase(), confirmations };
+  }
+
+  async fetchTxMetadata(txHash: string): Promise<TxMetadata | null> {
+    const hash = txHash.toLowerCase();
+    const rows = await this.post<unknown>('/tx_metadata', { _tx_hashes: [hash] });
+    // No row means Koios does not know the transaction; one row with null metadata means none.
+    if (Array.isArray(rows) && rows.length === 0) return null;
+    const r = Array.isArray(rows) && rows.length === 1 ? readRecord(rows[0]) : null;
+    const metadata = r && r.metadata !== null ? readRecord(r.metadata) : {};
+    if (!r || readHex(r.tx_hash, 32) !== hash || metadata === null) {
+      throw new ProviderError(this.name, 'POST /tx_metadata returned no usable row');
+    }
+    return { txHash: hash, metadata };
+  }
+
+  async submitTx(txHex: string): Promise<ProviderSubmitResult> {
+    const path = '/submittx';
+    let response: Response;
+    try {
+      response = await fetchWithRetry(`${this.config.apiUrl}${path}`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/cbor',
+          authorization: `Bearer ${this.config.apiToken}`,
+        },
+        body: Buffer.from(txHex, 'hex'),
+      });
+    } catch (error) {
+      throw new ProviderError(this.name, `POST ${path} failed`, error);
+    }
+    if (response.status === 400) {
+      let detail: string;
+      try {
+        detail = await response.text();
+      } catch (error) {
+        throw new ProviderError(this.name, `POST ${path} refusal could not be read`, error, 400);
+      }
+      return classifySubmitRefusal(detail);
+    }
+    if (!response.ok) throw await errorFromResponse(this.name, `POST ${path}`, response);
+    let body: unknown;
+    try {
+      body = await response.json();
+    } catch (error) {
+      throw new ProviderError(this.name, `POST ${path} returned no transaction id`, error);
+    }
+    const txId = readHex(body, 32);
+    if (!txId) throw new ProviderError(this.name, `POST ${path} returned no transaction id`);
+    return { outcome: 'accepted', txId };
   }
 
   private async fetchHandlesViaAssets(address: string): Promise<string[]> {

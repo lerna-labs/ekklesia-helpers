@@ -117,21 +117,33 @@ outage never reads as an unregistered pool or a missing key.
 
 ### Cardano (`@lerna-labs/ekklesia-helpers/cardano`)
 
-| Export              | Description                                                        |
-| ------------------- | ------------------------------------------------------------------ |
-| `getScript`         | Fetches a native script by script hash                             |
-| `fetchCalidusKey`   | Fetches the latest calidus key registration for a stake pool       |
-| `fetchDrepName`     | Fetches the on-chain registered name for a DRep                    |
-| `validateDrep`      | Returns true only when the DRep ID is currently registered         |
-| `validatePool`      | Returns true only when the stake pool is currently registered      |
-| `fetchHandle`       | Resolves the most representative ADA Handle for an address         |
-| `fetchHandles`      | Resolves every ADA Handle held by an address, in a stable order    |
-| `fetchTxInfo`       | Fetches detailed transaction info                                  |
-| `fetchPoolTicker`   | Fetches a stake pool's ticker symbol                               |
-| `fetchPoolMetadata` | Fetches full pool metadata (ticker, name, description, homepage)   |
-| `fetchName`         | Resolves a human-readable name for any bech32 identifier           |
-| `fetchIdentity`     | Returns rich identity metadata (displayName, type, description...) |
-| `verifyDeposit`     | Verifies transaction deposits and treasury donations on-chain      |
+| Export                 | Description                                                                                                             |
+| ---------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `getScript`            | Fetches a native script by script hash                                                                                  |
+| `fetchCalidusKey`      | Fetches the latest calidus key registration for a stake pool                                                            |
+| `fetchDrepName`        | Fetches the on-chain registered name for a DRep                                                                         |
+| `validateDrep`         | Returns true only when the DRep ID is currently registered                                                              |
+| `validatePool`         | Returns true only when the stake pool is currently registered                                                           |
+| `fetchHandle`          | Resolves the most representative ADA Handle for an address                                                              |
+| `fetchHandles`         | Resolves every ADA Handle held by an address, in a stable order                                                         |
+| `fetchTxInfo`          | Fetches detailed transaction info                                                                                       |
+| `fetchPoolTicker`      | Fetches a stake pool's ticker symbol                                                                                    |
+| `fetchPoolMetadata`    | Fetches full pool metadata (ticker, name, description, homepage)                                                        |
+| `fetchName`            | Resolves a human-readable name for any bech32 identifier                                                                |
+| `fetchIdentity`        | Returns rich identity metadata (displayName, type, description...)                                                      |
+| `verifyDeposit`        | Verifies transaction deposits and treasury donations on-chain; can also check a slot window, a deposit code and a depth |
+| `fetchUtxosByRef`      | Fetches outputs by `txhash#index`, with tokens, datums, reference scripts and spent state                               |
+| `fetchChainTip`        | Fetches the tip's slot, block height, epoch and time                                                                    |
+| `fetchProtocolParams`  | Fetches the current epoch's fee, minimum ada and size parameters                                                        |
+| `fetchTxStatus`        | Reports a transaction's confirmations, or `null` when the provider has not seen it                                      |
+| `fetchTxMetadata`      | Fetches a transaction's metadata by label, or `null` when the provider has not seen it                                  |
+| `submitTransaction`    | Submits a signed transaction and reports `accepted`, `inputs_spent`, `rejected` or `unknown`                            |
+| `buildDepositTx`       | Builds a deposit transaction (treasury donation, payment or both) from resolved outputs                                 |
+| `assertDepositTxShape` | Checks transaction bytes against the deposit shape and an expected requirement                                          |
+| `assembleDepositTx`    | Checks a wallet's witnesses and assembles the final deposit transaction                                                 |
+| `depositCode`          | Computes a vote's deposit code, the last line of every deposit's message                                                |
+| `depositFeeCap`        | Computes the highest fee a deposit may pay: the fee of a maximum-size transaction                                       |
+| `timeToSlot`           | Converts a UTC time to its slot on `mainnet`, `preprod` or `preview`                                                    |
 
 #### Errors vs. absence
 
@@ -214,6 +226,80 @@ Off-chain metadata is deliberately exempt. `fetchDrepName` and
 `fetchPoolMetadata` fetch operator-controlled URLs that are expected to be
 flaky, so an unreachable or malformed metadata document yields `undefined` /
 partial metadata rather than throwing.
+
+#### Deposit transactions
+
+`buildDepositTx`, `assertDepositTxShape` and `assembleDepositTx` take and return
+plain values (hex strings, bigints and plain objects), so a caller that loads a
+different version of cardano-serialization-lib can use them. Amounts are
+lovelace as `bigint`.
+
+1. Resolve the wallet's outputs with `fetchUtxosByRef`, and read
+   `fetchChainTip` and `fetchProtocolParams`.
+2. `buildDepositTx` keeps only unspent outputs at payment key addresses under
+   the proposer's stake key (CIP-19 type 0) that carry no inline datum, datum
+   hash or reference script, selects inputs, and returns the unsigned
+   transaction with the values to store. Every deposit carries a CIP-20 message
+   (label 674) whose last line is the vote's deposit code,
+   `depositCode(instanceId, voteId)`. Given a window as `invalidBefore` and
+   `invalidHereafter` slots, it refuses with `OUTSIDE_WINDOW` unless
+   `invalidBefore <= tip < invalidHereafter`, and the transaction is valid from
+   `invalidBefore` until `invalidHereafter` (the ledger accepts it only in a
+   slot below that one) or 1800 slots after the tip, whichever is sooner.
+3. `buildDepositTx` runs `assertDepositTxShape` on the transaction it built and
+   refuses with `SHAPE_INVALID` if the check fails. Run `assertDepositTxShape`
+   again on the stored bytes before signing. The check refuses a fee above
+   `depositFeeCap`, the fee of a transaction of the maximum size under the same
+   protocol parameters.
+4. Pass the wallet's `signTx` answer to `assembleDepositTx`. It keeps only valid
+   witnesses from the inputs' payment keys and the stake key, and refuses with
+   `STAKE_KEY_NOT_SIGNED` when only the stake key's witness is missing. Called
+   again with the co-signer's witness, it returns the stored body, the merged
+   witness set and the stored auxiliary data as one transaction.
+5. Submit it with `submitTransaction`.
+
+| outcome        | meaning                                                                                                        |
+| -------------- | -------------------------------------------------------------------------------------------------------------- |
+| `accepted`     | the provider took the transaction; `txId` is the hash of its body                                              |
+| `inputs_spent` | the ledger refused it because an input is already spent, which is also the answer once this transaction landed |
+| `rejected`     | the ledger refused it for another reason, given in `detail`                                                    |
+| `unknown`      | no provider gave an answer, so the transaction may or may not have reached the chain                           |
+
+`inputs_spent` and `unknown` are neither success nor failure: ask
+`fetchTxStatus` before treating the deposit as lost or sending another
+transaction. When no provider answers, the read helpers above throw
+`ProviderError` and never return an empty or null result in its place.
+
+The deposit code is the lowercase hex of blake2b-256 over the UTF-8 bytes of
+the instance's UUID, in its canonical lowercase 8-4-4-4-12 form, followed by the
+UTF-8 bytes of the vote's id. A transaction built with other tools carries it
+as the last string of its label 674 `msg` array. In a shell:
+
+```sh
+printf '%s' "$INSTANCE_ID$VOTE_ID" | b2sum -l 256
+```
+
+`timeToSlot` converts a UTC time to the slot holding it, so a window can be
+published in slots. It assumes one-second slots from the network's Shelley
+start onward.
+
+`verifyDeposit` can also check a window, a deposit code and a depth:
+
+- `invalidBefore` and `invalidHereafter` are checked against the slot of the
+  block holding the transaction. The transaction passes when
+  `invalidBefore <= slot <= invalidHereafter`. A transaction below the window is
+  refused with `TOO_EARLY`, and one above it with `TOO_LATE`. Each bound is
+  optional. Equal bounds are a window of one slot, and the options are refused
+  when `invalidBefore` is above `invalidHereafter`.
+- With `depositCode`, the transaction's label 674 metadata must hold a `msg`
+  array of strings whose last element is exactly that code (CIP-20). Anything
+  else is refused with `DEPOSIT_CODE_MISMATCH`.
+- With `minConfirmations`, a shallower transaction is refused with
+  `TOO_FEW_CONFIRMATIONS`.
+
+When a window bound is set and the transaction data carries no slot, or
+`depositCode` is set and the provider cannot say what metadata the transaction
+carries, `verifyDeposit` throws `ProviderError` rather than pass or refuse it.
 
 ### Server (`@lerna-labs/ekklesia-helpers/server`)
 
