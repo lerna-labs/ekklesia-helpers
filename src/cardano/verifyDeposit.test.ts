@@ -64,14 +64,16 @@ describe('verifyDeposit', () => {
     it('rejects incomplete deposit options (address only)', async () => {
       const result = await verifyDeposit(validTxHash, stakeAddr, { depositAddress: depositAddr });
       expect(result).toEqual({
-        error: 'Both depositAddress and depositAmount are required for deposit verification',
+        error:
+          'Both depositAddress and depositAmount are required to check the outputs of the transaction',
       });
     });
 
     it('rejects incomplete deposit options (amount only)', async () => {
       const result = await verifyDeposit(validTxHash, stakeAddr, { depositAmount: 1000000 });
       expect(result).toEqual({
-        error: 'Both depositAddress and depositAmount are required for deposit verification',
+        error:
+          'Both depositAddress and depositAmount are required to check the outputs of the transaction',
       });
     });
   });
@@ -107,7 +109,9 @@ describe('verifyDeposit', () => {
       fetchTxInfo.mockResolvedValueOnce(txWithTreasuryDonation);
       const result = await verifyDeposit(validTxHash, stakeAddr, { treasuryDonation: 10000000 });
       expect(result).toEqual({
-        error: expect.stringContaining('less than the required'),
+        error: expect.stringMatching(
+          /^The transaction's treasury donation is \d+ lovelace, less than the required 10000000$/,
+        ),
       });
     });
 
@@ -137,7 +141,9 @@ describe('verifyDeposit', () => {
         depositAmount: 20000000,
       });
       expect(result).toEqual({
-        error: expect.stringContaining('less than the required'),
+        error: expect.stringMatching(
+          /^The transaction sends \d+ lovelace to .+, less than the required 20000000$/,
+        ),
       });
     });
 
@@ -385,7 +391,7 @@ describe('verifyDeposit', () => {
     });
   });
 
-  describe('deposit code', () => {
+  describe('message identifier', () => {
     const code = 'c4ae3be2b1ecaaa759a1faa36263b7479d473b3c615dd356894535c1995813f6';
     const other = 'e24077e48b3e857802b6d8cd2df41183ea215d7adc828b87185118be70133988';
     const withMetadata = (metadata: Record<string, unknown>): void => {
@@ -395,7 +401,7 @@ describe('verifyDeposit', () => {
     const verify = (): Promise<true | DepositError> =>
       verifyDeposit(validTxHash, stakeAddr, { treasuryDonation: 5000000, depositCode: code });
     const mismatch = {
-      error: `Transaction message does not end in the deposit code ${code}`,
+      error: `Transaction message does not end in the message identifier ${code}`,
       code: 'DEPOSIT_CODE_MISMATCH',
     };
 
