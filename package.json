@@ -1,6 +1,6 @@
 {
   "name": "@lerna-labs/ekklesia-helpers",
-  "version": "4.0.1",
+  "version": "4.1.0",
   "description": "Shared helper functions for the Ekklesia platform",
   "type": "module",
   "sideEffects": false,
