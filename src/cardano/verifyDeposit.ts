@@ -35,7 +35,7 @@ export interface DepositOptions {
    */
   invalidHereafter?: number;
   /**
-   * The deposit code from `depositCode`. The transaction must carry metadata
+   * The message identifier from `depositCode`. The transaction must carry metadata
    * label 674 whose `msg` is an array of strings ending in exactly this code;
    * anything else is refused with code `DEPOSIT_CODE_MISMATCH`. Unset skips
    * the check.
@@ -71,7 +71,7 @@ export interface DepositError {
  * @param txHash - Transaction hash (hex).
  * @param stakeAddr - Stake address to verify as contributor (bech32).
  * @param options - Deposit or treasury donation requirements, and optionally
- *   a window in slots, a deposit code the message must end in, and the minimum
+ *   a window in slots, a message identifier the message must end in, and the minimum
  *   depth the transaction must have reached.
  * @returns `true` if all checks pass, or an object with an `error` message
  *   describing which requirement the transaction failed.
@@ -81,7 +81,7 @@ export interface DepositError {
  *   transaction carries. A returned `error` therefore always means the
  *   transaction genuinely failed a check,
  *   never that we were unable to look it up — an outage must not read as a
- *   rejected deposit.
+ *   rejected payment.
  *
  * @example
  * ```ts
@@ -147,7 +147,7 @@ export async function verifyDeposit(
 
   if (hasDepositCheck && (!depositAddress || depositAmount == null)) {
     return {
-      error: 'Both depositAddress and depositAmount are required for deposit verification',
+      error: 'Both depositAddress and depositAmount are required for payment verification',
     };
   }
 
@@ -185,7 +185,7 @@ export async function verifyDeposit(
 
     if (totalToAddress < requiredAmount) {
       return {
-        error: `Deposit of ${totalToAddress} lovelace to ${depositAddress} is less than the required ${requiredAmount}`,
+        error: `Payment of ${totalToAddress} lovelace to ${depositAddress} is less than the required ${requiredAmount}`,
       };
     }
   }
@@ -223,7 +223,7 @@ export async function verifyDeposit(
       msg[msg.length - 1] !== depositCode
     ) {
       return {
-        error: `Transaction message does not end in the deposit code ${depositCode}`,
+        error: `Transaction message does not end in the message identifier ${depositCode}`,
         code: 'DEPOSIT_CODE_MISMATCH',
       };
     }

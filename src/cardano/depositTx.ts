@@ -44,12 +44,12 @@ export interface DepositPayment {
 
 /**
  * The CIP-20 message every deposit transaction carries. Its last line is always
- * the deposit code, so every co-signed transaction counts for one vote.
+ * the message identifier, so every co-signed transaction counts for one vote.
  */
 export interface DepositMessage {
   /** Text lines written before the code, each at most 64 bytes of UTF-8. May be empty. */
   lines: string[];
-  /** The deposit code from {@link depositCode}: 64 lowercase hex characters. */
+  /** The message identifier from {@link depositCode}: 64 lowercase hex characters. */
   code: string;
 }
 
@@ -275,7 +275,7 @@ export type AssembleDepositTxResult =
 const CANONICAL_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /**
- * The deposit code of a vote: blake2b-256 over the UTF-8 bytes of the instance
+ * The message identifier of a vote: blake2b-256 over the UTF-8 bytes of the instance
  * id followed by the UTF-8 bytes of the vote id, as lowercase hex. A deposit
  * transaction carries it as the last line of its CIP-20 message.
  *
@@ -493,7 +493,7 @@ export function requirementProblem(
     }
   }
   if (r.treasuryDonation === 0n && r.payment === null) {
-    return invalid('A deposit needs a donation, a payment or both');
+    return invalid('A transaction needs a donation, a payment or both');
   }
   const m = r.message;
   if (!m || !Array.isArray(m.lines) || m.lines.some((line) => typeof line !== 'string')) {

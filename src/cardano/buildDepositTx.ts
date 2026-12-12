@@ -401,7 +401,7 @@ export function buildDepositTx(params: BuildDepositTxParams): BuildDepositTxResu
     eligible.push(candidate);
   }
   if (eligible.length === 0) {
-    return refuse('NO_ELIGIBLE_INPUTS', 'No candidate can pay for this deposit');
+    return refuse('NO_ELIGIBLE_INPUTS', 'No candidate can cover this payment or donation');
   }
 
   let ordered: ChainUtxo[];
@@ -424,7 +424,7 @@ export function buildDepositTx(params: BuildDepositTxParams): BuildDepositTxResu
     if (selected.length === DEPOSIT_MAX_INPUTS) {
       return refuse(
         'TOO_MANY_INPUTS',
-        `Covering this deposit would take more than ${DEPOSIT_MAX_INPUTS} inputs`,
+        `Covering this payment or donation would take more than ${DEPOSIT_MAX_INPUTS} inputs`,
       );
     }
     selected.push(candidate);
@@ -440,5 +440,5 @@ export function buildDepositTx(params: BuildDepositTxParams): BuildDepositTxResu
       }
     }
   }
-  return refuse('INSUFFICIENT_FUNDS', 'The eligible outputs do not cover this deposit');
+  return refuse('INSUFFICIENT_FUNDS', 'The eligible outputs do not cover this payment or donation');
 }

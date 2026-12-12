@@ -141,7 +141,7 @@ function messageOf(node: CborNode): string[] | null {
  * minimum ada, value size), value conservation, the fee against the minimum
  * for the signed size and against {@link depositFeeCap}, the validity end and
  * start, the message (label 674 per CIP-20 Specification, its last line exactly
- * the deposit code) and its hash in the body, the two required signers, the
+ * the message identifier) and its hash in the body, the two required signers, the
  * donation, a witness set of vkey witnesses only, and the maximum transaction
  * size.
  *
@@ -339,7 +339,7 @@ export function assertDepositTxShape(
     add('VALIDITY_START_MISMATCH', `The validity start is not ${invalidBefore}`);
   }
 
-  // The message, always present, its last line exactly the deposit code.
+  // The message, always present, its last line exactly the message identifier.
   const auxHashNode = body.get(7);
   const aux = parts.auxiliaryData;
   const lines = aux ? messageOf(parts.root.items[3]) : null;
@@ -353,7 +353,7 @@ export function assertDepositTxShape(
     lines.some((line, i) => line !== want[i]) ||
     lines.some((line) => Buffer.byteLength(line, 'utf8') > DEPOSIT_MESSAGE_LINE_MAX_BYTES)
   ) {
-    add('AUXILIARY_DATA_MISMATCH', 'The message is not the required lines and code');
+    add('AUXILIARY_DATA_MISMATCH', 'The message is not the required lines and message identifier');
   }
   if (
     aux &&
