@@ -81,7 +81,7 @@ export interface DepositError {
  *   transaction carries. A returned `error` therefore always means the
  *   transaction genuinely failed a check,
  *   never that we were unable to look it up — an outage must not read as a
- *   rejected payment.
+ *   rejected transaction.
  *
  * @example
  * ```ts
@@ -147,7 +147,8 @@ export async function verifyDeposit(
 
   if (hasDepositCheck && (!depositAddress || depositAmount == null)) {
     return {
-      error: 'Both depositAddress and depositAmount are required for payment verification',
+      error:
+        'Both depositAddress and depositAmount are required to check the outputs of the transaction',
     };
   }
 
@@ -170,7 +171,7 @@ export async function verifyDeposit(
 
     if (actualDonation < requiredDonation) {
       return {
-        error: `Treasury donation of ${actualDonation} lovelace is less than the required ${requiredDonation}`,
+        error: `The transaction's treasury donation is ${actualDonation} lovelace, less than the required ${requiredDonation}`,
       };
     }
   }
@@ -185,7 +186,7 @@ export async function verifyDeposit(
 
     if (totalToAddress < requiredAmount) {
       return {
-        error: `Payment of ${totalToAddress} lovelace to ${depositAddress} is less than the required ${requiredAmount}`,
+        error: `The transaction sends ${totalToAddress} lovelace to ${depositAddress}, less than the required ${requiredAmount}`,
       };
     }
   }

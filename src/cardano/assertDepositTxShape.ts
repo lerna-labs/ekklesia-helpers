@@ -279,7 +279,10 @@ export function assertDepositTxShape(
         payment.assets.size !== 0 ||
         payment.hasDatumOrScript
       ) {
-        add('PAYMENT_OUTPUT_MISMATCH', 'The payment output is not exactly the required payment');
+        add(
+          'PAYMENT_OUTPUT_MISMATCH',
+          'The output to the address is not exactly the required output',
+        );
       }
     }
     const change = parsed[parsed.length - 1];
@@ -317,7 +320,7 @@ export function assertDepositTxShape(
       const inputTotal = expected.inputs.reduce((sum, u) => sum + u.lovelace, 0n);
       const outputTotal = parsed.reduce((sum, o) => sum + o.lovelace, 0n);
       if (inputTotal !== outputTotal + fee + req.treasuryDonation) {
-        add('VALUE_NOT_CONSERVED', 'Inputs do not equal outputs plus fee plus donation');
+        add('VALUE_NOT_CONSERVED', 'Inputs do not equal outputs plus fee plus treasury donation');
       }
     }
   }
@@ -381,7 +384,10 @@ export function assertDepositTxShape(
   if (req.treasuryDonation > 0n) {
     const donation = body.get(22);
     if (donation?.kind !== 'uint' || donation.value !== req.treasuryDonation) {
-      add('DONATION_MISMATCH', `The donation is not exactly ${req.treasuryDonation}`);
+      add(
+        'DONATION_MISMATCH',
+        `The transaction's treasury donation is not exactly ${req.treasuryDonation}`,
+      );
     }
   }
 

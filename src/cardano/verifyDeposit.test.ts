@@ -64,14 +64,16 @@ describe('verifyDeposit', () => {
     it('rejects incomplete deposit options (address only)', async () => {
       const result = await verifyDeposit(validTxHash, stakeAddr, { depositAddress: depositAddr });
       expect(result).toEqual({
-        error: 'Both depositAddress and depositAmount are required for payment verification',
+        error:
+          'Both depositAddress and depositAmount are required to check the outputs of the transaction',
       });
     });
 
     it('rejects incomplete deposit options (amount only)', async () => {
       const result = await verifyDeposit(validTxHash, stakeAddr, { depositAmount: 1000000 });
       expect(result).toEqual({
-        error: 'Both depositAddress and depositAmount are required for payment verification',
+        error:
+          'Both depositAddress and depositAmount are required to check the outputs of the transaction',
       });
     });
   });
@@ -107,7 +109,9 @@ describe('verifyDeposit', () => {
       fetchTxInfo.mockResolvedValueOnce(txWithTreasuryDonation);
       const result = await verifyDeposit(validTxHash, stakeAddr, { treasuryDonation: 10000000 });
       expect(result).toEqual({
-        error: expect.stringContaining('less than the required'),
+        error: expect.stringMatching(
+          /^The transaction's treasury donation is \d+ lovelace, less than the required 10000000$/,
+        ),
       });
     });
 
@@ -138,7 +142,7 @@ describe('verifyDeposit', () => {
       });
       expect(result).toEqual({
         error: expect.stringMatching(
-          /^Payment of \d+ lovelace to .+ is less than the required 20000000$/,
+          /^The transaction sends \d+ lovelace to .+, less than the required 20000000$/,
         ),
       });
     });

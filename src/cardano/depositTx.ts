@@ -493,7 +493,7 @@ export function requirementProblem(
     }
   }
   if (r.treasuryDonation === 0n && r.payment === null) {
-    return invalid('A transaction needs a donation, a payment or both');
+    return invalid('A transaction needs a treasury donation, an output to the address, or both');
   }
   const m = r.message;
   if (!m || !Array.isArray(m.lines) || m.lines.some((line) => typeof line !== 'string')) {
