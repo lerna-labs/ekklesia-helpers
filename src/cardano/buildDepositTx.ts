@@ -386,7 +386,7 @@ export function buildDepositTx(params: BuildDepositTxParams): BuildDepositTxResu
     if (requirement.payment.amount < min) {
       return refuse(
         'PAYMENT_BELOW_MIN_UTXO',
-        `The payment of ${requirement.payment.amount} is below its output's minimum of ${min}`,
+        `The output of ${requirement.payment.amount} is below its minimum of ${min}`,
       );
     }
   }
@@ -401,7 +401,7 @@ export function buildDepositTx(params: BuildDepositTxParams): BuildDepositTxResu
     eligible.push(candidate);
   }
   if (eligible.length === 0) {
-    return refuse('NO_ELIGIBLE_INPUTS', 'No candidate can pay for this deposit');
+    return refuse('NO_ELIGIBLE_INPUTS', 'No candidate can fund this transaction');
   }
 
   let ordered: ChainUtxo[];
@@ -424,7 +424,7 @@ export function buildDepositTx(params: BuildDepositTxParams): BuildDepositTxResu
     if (selected.length === DEPOSIT_MAX_INPUTS) {
       return refuse(
         'TOO_MANY_INPUTS',
-        `Covering this deposit would take more than ${DEPOSIT_MAX_INPUTS} inputs`,
+        `Covering this transaction would take more than ${DEPOSIT_MAX_INPUTS} inputs`,
       );
     }
     selected.push(candidate);
@@ -440,5 +440,5 @@ export function buildDepositTx(params: BuildDepositTxParams): BuildDepositTxResu
       }
     }
   }
-  return refuse('INSUFFICIENT_FUNDS', 'The eligible outputs do not cover this deposit');
+  return refuse('INSUFFICIENT_FUNDS', 'The eligible outputs do not cover this transaction');
 }

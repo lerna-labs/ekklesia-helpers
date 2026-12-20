@@ -235,7 +235,7 @@ describe('assembleDepositTx', () => {
     }
   });
 
-  it('refuses when the stored transaction fails the deposit shape', () => {
+  it('refuses when the stored transaction fails the required shape', () => {
     const { tx, base } = setup();
     const result = assembleDepositTx({
       ...base,
