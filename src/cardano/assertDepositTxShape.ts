@@ -141,7 +141,7 @@ function messageOf(node: CborNode): string[] | null {
  * minimum ada, value size), value conservation, the fee against the minimum
  * for the signed size and against {@link depositFeeCap}, the validity end and
  * start, the message (label 674 per CIP-20 Specification, its last line exactly
- * the deposit code) and its hash in the body, the two required signers, the
+ * the message identifier) and its hash in the body, the two required signers, the
  * donation, a witness set of vkey witnesses only, and the maximum transaction
  * size.
  *
@@ -279,7 +279,10 @@ export function assertDepositTxShape(
         payment.assets.size !== 0 ||
         payment.hasDatumOrScript
       ) {
-        add('PAYMENT_OUTPUT_MISMATCH', 'The payment output is not exactly the required payment');
+        add(
+          'PAYMENT_OUTPUT_MISMATCH',
+          'The output to the address is not exactly the required output',
+        );
       }
     }
     const change = parsed[parsed.length - 1];
@@ -317,7 +320,7 @@ export function assertDepositTxShape(
       const inputTotal = expected.inputs.reduce((sum, u) => sum + u.lovelace, 0n);
       const outputTotal = parsed.reduce((sum, o) => sum + o.lovelace, 0n);
       if (inputTotal !== outputTotal + fee + req.treasuryDonation) {
-        add('VALUE_NOT_CONSERVED', 'Inputs do not equal outputs plus fee plus donation');
+        add('VALUE_NOT_CONSERVED', 'Inputs do not equal outputs plus fee plus treasury donation');
       }
     }
   }
@@ -339,7 +342,7 @@ export function assertDepositTxShape(
     add('VALIDITY_START_MISMATCH', `The validity start is not ${invalidBefore}`);
   }
 
-  // The message, always present, its last line exactly the deposit code.
+  // The message, always present, its last line exactly the message identifier.
   const auxHashNode = body.get(7);
   const aux = parts.auxiliaryData;
   const lines = aux ? messageOf(parts.root.items[3]) : null;
@@ -353,7 +356,7 @@ export function assertDepositTxShape(
     lines.some((line, i) => line !== want[i]) ||
     lines.some((line) => Buffer.byteLength(line, 'utf8') > DEPOSIT_MESSAGE_LINE_MAX_BYTES)
   ) {
-    add('AUXILIARY_DATA_MISMATCH', 'The message is not the required lines and code');
+    add('AUXILIARY_DATA_MISMATCH', 'The message is not the required lines and message identifier');
   }
   if (
     aux &&
@@ -381,7 +384,10 @@ export function assertDepositTxShape(
   if (req.treasuryDonation > 0n) {
     const donation = body.get(22);
     if (donation?.kind !== 'uint' || donation.value !== req.treasuryDonation) {
-      add('DONATION_MISMATCH', `The donation is not exactly ${req.treasuryDonation}`);
+      add(
+        'DONATION_MISMATCH',
+        `The transaction's treasury donation is not exactly ${req.treasuryDonation}`,
+      );
     }
   }
 
